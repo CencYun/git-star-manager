@@ -1,0 +1,34 @@
+# <type>(<scope>): <subject>
+#
+# 示例：
+# feat(user): 新增用户注册功能
+# fix(api): 修复接口超时问题
+# docs: 更新部署文档
+#
+# <body>
+# 说明修改的原因、具体内容及实现方式。
+#
+# <footer>
+# 关联 Issue：Closes #123
+# 破坏性变更：BREAKING CHANGE: describe the change
+#
+# ------------------------------------------
+# Type:
+# feat      新功能
+# fix       Bug 修复
+# docs      文档变更
+# style     不影响代码逻辑的格式调整
+# refactor  代码重构
+# perf      性能优化
+# test      测试相关
+# build     构建系统或依赖变更
+# ci        CI/CD 配置变更
+# chore     其他维护工作
+# revert    回滚提交
+#
+# Scope:
+# 可选，填写受影响的模块，例如 auth、api、ui。
+#
+# Subject:
+# 使用简短、清晰的描述，建议不超过 72 个字符。
+# 不要以句号结尾。
