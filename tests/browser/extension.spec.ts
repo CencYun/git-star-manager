@@ -23,9 +23,11 @@ test('built extension: confirmed page entry, shared editors, persistence, offlin
   await expect(github.getByRole('button', { name: /note/i })).toHaveCount(0);
   // Only this external DOM fixture simulates the platform response; the extension never performs Star.
   await github
-    .getByRole('button', { name: 'Star this repository', exact: true })
+    .getByRole('button', { name: 'Star smoke/example', exact: true })
     .click();
-  await expect(github.getByText('Starred', { exact: true })).toBeVisible();
+  await expect(
+    github.getByRole('button', { name: 'Unstar smoke/example', exact: true }),
+  ).toBeVisible();
   await github.getByRole('button', { name: /note/i }).click();
   const editor = github.frameLocator('iframe');
   await editor
@@ -43,9 +45,10 @@ test('built extension: confirmed page entry, shared editors, persistence, offlin
   await expect(
     editor.getByText('Saved locally', { exact: true }),
   ).toBeVisible();
-  await editor
-    .getByRole('textbox', { name: 'Note', exact: true })
-    .press('Escape');
+  await github
+    .getByRole('button', { name: 'Close editor', exact: true })
+    .click();
+  await expect(github.getByRole('dialog')).toHaveCount(0);
   await github.getByRole('button', { name: /note/i }).click();
   await expect(
     editor.getByRole('textbox', { name: 'Note', exact: true }),
@@ -123,11 +126,11 @@ test('ambiguous repository identity leaves native Star intact and creates no pro
   const github = await context.newPage();
   await github.goto(repositoryUrl);
   await expect(
-    github.getByRole('button', { name: 'Unstar this repository', exact: true }),
+    github.getByRole('button', { name: 'Unstar smoke/example', exact: true }),
   ).toBeVisible();
   await expect(github.getByRole('button', { name: /note/i })).toHaveCount(0);
   await github
-    .getByRole('button', { name: 'Unstar this repository', exact: true })
+    .getByRole('button', { name: 'Unstar smoke/example', exact: true })
     .click();
   await expect(github.getByText('Not starred', { exact: true })).toBeVisible();
   const manager = await context.newPage();

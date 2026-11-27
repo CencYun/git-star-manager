@@ -12,21 +12,22 @@ export function githubFixture({
     <title>smoke/example · GitHub</title>
   </head><body>
     <main><h1>smoke/example</h1>
-      <form id="native-star" action="/smoke/example/${starred ? 'unstar' : 'star'}" method="post">
-        <button type="submit" aria-label="${starred ? 'Unstar' : 'Star'} this repository">${starred ? 'Unstar' : 'Star'}</button>
-      </form>
+      <ul data-testid="repo-header-actions"><li><div>
+        <button id="native-star" type="button" data-testid="star-button" aria-label="${starred ? 'Unstar' : 'Star'} smoke/example">${starred ? 'Starred' : 'Star'}</button>
+      </div></li></ul>
       <p id="native-status">${starred ? 'Starred' : 'Not starred'}</p>
     </main>
     <script>
-      document.getElementById('native-star').addEventListener('submit', (event) => {
-        event.preventDefault();
-        const form = event.currentTarget;
-        const wasStarred = form.action.endsWith('/unstar');
-        form.action = '/smoke/example/' + (wasStarred ? 'star' : 'unstar');
-        const button = form.querySelector('button');
-        button.setAttribute('aria-label', (wasStarred ? 'Star' : 'Unstar') + ' this repository');
-        button.textContent = wasStarred ? 'Star' : 'Unstar';
-        document.getElementById('native-status').textContent = wasStarred ? 'Not starred' : 'Starred';
+      document.getElementById('native-star').addEventListener('click', (event) => {
+        const button = event.currentTarget;
+        const wasStarred = button.getAttribute('aria-label') === 'Unstar smoke/example';
+        button.disabled = true;
+        button.setAttribute('aria-label', (wasStarred ? 'Star' : 'Unstar') + ' smoke/example');
+        button.textContent = wasStarred ? 'Star' : 'Starred';
+        queueMicrotask(() => {
+          button.disabled = false;
+          document.getElementById('native-status').textContent = wasStarred ? 'Not starred' : 'Starred';
+        });
       });
     </script>
   </body></html>`;

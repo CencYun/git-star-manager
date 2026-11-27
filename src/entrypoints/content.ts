@@ -252,6 +252,7 @@ function install() {
     attributes: true,
     attributeFilter: [
       'aria-label',
+      'disabled',
       'hidden',
       'class',
       'action',

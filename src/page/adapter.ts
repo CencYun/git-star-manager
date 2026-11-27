@@ -86,6 +86,15 @@ function starState(
 ): 'starred' | 'not-starred' | 'unknown' {
   let starred = false;
   let notStarred = false;
+  const repositoryLabel = `${parts[0]}/${parts[1]}`.toLowerCase();
+  for (const button of document.querySelectorAll<HTMLButtonElement>(
+    '[data-testid="repo-header-actions"] button[data-testid="star-button"]',
+  )) {
+    if (button.disabled || !visible(button)) continue;
+    const label = button.getAttribute('aria-label')?.trim().toLowerCase();
+    starred ||= label === `unstar ${repositoryLabel}`;
+    notStarred ||= label === `star ${repositoryLabel}`;
+  }
   for (const form of document.querySelectorAll<HTMLFormElement>(
     'form[action]',
   )) {

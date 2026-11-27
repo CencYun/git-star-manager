@@ -17,6 +17,19 @@ function showRepository(
   document.body.innerHTML = `<main><form action="https://github.com${action}" method="post"><button type="button" aria-label="${label}">${label}</button></form></main>`;
 }
 
+function showRepositoryHeader() {
+  showRepository();
+  document.querySelector('link[rel="canonical"]')?.remove();
+  document.body.innerHTML = `
+    <main><ul data-testid="repo-header-actions"><li><div>
+      <button type="button" data-testid="star-button" aria-label="Unstar octo/widgets">Starred23.4k (23.4k)</button>
+    </div></li></ul></main>
+  `;
+  const button = document.querySelector('button');
+  if (!button) throw new Error('Missing repository Star control');
+  return button;
+}
+
 describe('GitHub page recognition', () => {
   beforeEach(() => {
     document.head.innerHTML = '';
@@ -36,6 +49,72 @@ describe('GitHub page recognition', () => {
       platformDescription: 'A bounded platform description',
       viewerLogin: 'octo-user',
     });
+  });
+
+  it('recognizes the current form-free GitHub repository-header Star control', () => {
+    showRepositoryHeader();
+    expect(
+      inspectGithubPage(document, 'https://github.com/octo/widgets'),
+    ).toMatchObject({
+      kind: 'starred',
+      url: 'https://github.com/octo/widgets',
+      stableId: '321',
+      viewerLogin: 'octo-user',
+    });
+  });
+
+  it('waits for an enabled platform state rather than treating a React Star click as success', () => {
+    const button = showRepositoryHeader();
+    button.setAttribute('aria-label', 'Star octo/widgets');
+    button.textContent = 'Star';
+    button.click();
+    expect(
+      inspectGithubPage(document, 'https://github.com/octo/widgets').kind,
+    ).toBe('not-starred');
+    button.disabled = true;
+    button.setAttribute('aria-label', 'Unstar octo/widgets');
+    button.textContent = 'Starred';
+    expect(
+      inspectGithubPage(document, 'https://github.com/octo/widgets').kind,
+    ).toBe('unrecognized');
+    button.disabled = false;
+    expect(
+      inspectGithubPage(document, 'https://github.com/octo/widgets').kind,
+    ).toBe('starred');
+    button.setAttribute('aria-label', 'Star octo/widgets');
+    button.textContent = 'Star';
+    expect(
+      inspectGithubPage(document, 'https://github.com/octo/widgets').kind,
+    ).toBe('not-starred');
+  });
+
+  it('rejects modern Star controls that are hidden, name another repository or sit outside the repository header', () => {
+    let button = showRepositoryHeader();
+    button.closest('ul')?.setAttribute('hidden', '');
+    expect(
+      inspectGithubPage(document, 'https://github.com/octo/widgets').kind,
+    ).toBe('unrecognized');
+    button = showRepositoryHeader();
+    button.setAttribute('aria-label', 'Unstar other/widgets');
+    expect(
+      inspectGithubPage(document, 'https://github.com/octo/widgets').kind,
+    ).toBe('unrecognized');
+    button = showRepositoryHeader();
+    document.body.append(button);
+    expect(
+      inspectGithubPage(document, 'https://github.com/octo/widgets').kind,
+    ).toBe('unrecognized');
+  });
+
+  it('rejects contradictory legacy and modern Star states', () => {
+    showRepositoryHeader();
+    const legacy = document.createElement('form');
+    legacy.action = 'https://github.com/octo/widgets/star';
+    legacy.innerHTML = '<button type="submit">Star</button>';
+    document.body.append(legacy);
+    expect(
+      inspectGithubPage(document, 'https://github.com/octo/widgets').kind,
+    ).toBe('unrecognized');
   });
 
   it('recognizes the native visible Star action as not starred and leaves it untouched', () => {
