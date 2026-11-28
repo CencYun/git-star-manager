@@ -1,0 +1,118 @@
+import type { ApplicationClient } from '../application/client';
+import type {
+  AppSnapshot,
+  PageContext,
+  StarManagementApplication,
+} from '../application/types';
+import { CHANGED, PAGE_CONTEXT, request } from './messages';
+
+const extension = typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id);
+let localApplication: Promise<StarManagementApplication> | undefined;
+function local() {
+  if (!import.meta.env.DEV) return Promise.reject(new Error('extension-only'));
+  return (localApplication ??= import('../application/application').then(
+    ({ createApplication }) => createApplication('star-manager-development'),
+  ));
+}
+let snapshot: AppSnapshot | null = null;
+let queue: Promise<void> = Promise.resolve();
+const listeners = new Set<() => void>();
+
+function refresh(): Promise<void> {
+  const next = queue.then(async () => {
+    snapshot = extension
+      ? await request({ type: 'snapshot' })
+      : await (await local()).snapshot();
+    for (const listener of listeners) listener();
+  });
+  queue = next.catch(() => undefined);
+  return next;
+}
+
+export const applicationClient: ApplicationClient = {
+  getSnapshot: () => snapshot,
+  subscribe(listener) {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  },
+  refresh,
+  async addProject(url) {
+    const projectId = extension
+      ? (await request({ type: 'add-project', url })).projectId
+      : (await (await local()).addProject(url)).id;
+    await refresh();
+    return projectId;
+  },
+  async saveRecord(projectId, fields, expectedRevision) {
+    if (extension)
+      await request({
+        type: 'save-record',
+        projectId,
+        fields,
+        expectedRevision,
+      });
+    else await (await local()).saveRecord(projectId, fields, expectedRevision);
+    await refresh();
+  },
+  async clearRecord(projectId, expectedRevision) {
+    if (extension)
+      await request({ type: 'clear-record', projectId, expectedRevision });
+    else await (await local()).clearRecord(projectId, expectedRevision);
+    await refresh();
+  },
+  async setPreferences(preferences) {
+    if (extension) await request({ type: 'set-preferences', preferences });
+    else await (await local()).setPreferences(preferences);
+    await refresh();
+  },
+  async getCurrentProject(): Promise<PageContext> {
+    if (!extension) return { projectId: null, reason: 'unsupported' };
+    const [tab] = await chrome.tabs.query({
+      active: true,
+      currentWindow: true,
+    });
+    if (tab?.id === undefined || !tab.url?.startsWith('https://github.com/'))
+      return { projectId: null, reason: 'unsupported' };
+    try {
+      const context = (await chrome.tabs.sendMessage(tab.id, {
+        type: PAGE_CONTEXT,
+      })) as PageContext | undefined;
+      if (
+        !context ||
+        !['ready', 'unsupported', 'not-starred', 'unrecognized'].includes(
+          context.reason,
+        )
+      )
+        return { projectId: null, reason: 'unrecognized' };
+      await refresh();
+      return context;
+    } catch {
+      return { projectId: null, reason: 'unrecognized' };
+    }
+  },
+  async openManager(projectId) {
+    const path =
+      'manager.html' +
+      (projectId ? '?project=' + encodeURIComponent(projectId) : '');
+    if (extension)
+      await chrome.tabs.create({ url: chrome.runtime.getURL(path) });
+    else window.open(new URL(path, location.href), '_blank', 'noopener');
+  },
+};
+
+if (extension) {
+  chrome.runtime.onMessage.addListener((message: unknown) => {
+    if (
+      message &&
+      typeof message === 'object' &&
+      'type' in message &&
+      message.type === CHANGED
+    )
+      void refresh().catch(() => undefined);
+  });
+} else if (import.meta.env.DEV) {
+  // Development uses the same durable application, not seeded or simulated Star data.
+  window.addEventListener('focus', () => {
+    void refresh().catch(() => undefined);
+  });
+}

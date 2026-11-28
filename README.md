@@ -1,53 +1,37 @@
-# GitHub Star Manager
+# Star 管理器
 
-以 GitHub Star 仓库管理为方向的项目，目前处于仓库初始化阶段。
+面向 Chromium 的本地优先扩展。票 01 支持 GitHub 仓库页即时备注、工具栏快速编辑和独立管理页；备注、个人说明、标签保存在扩展自己的 IndexedDB 中。
 
-当前仓库仅包含协作规范与工程技能配置，尚无应用源码、依赖清单、构建脚本或测试。因此，暂不提供安装、启动或部署命令。
+## 开发
 
-## 仓库结构
+使用 Node.js 22.12+（推荐 24 LTS）和 npm；提交并使用唯一的 `package-lock.json`。
 
-```text
-.
-├── README.md                         # 项目说明
-├── AGENTS.md                         # 工程技能配置入口
-├── .gitmessage                       # Git 提交信息模板
-├── .github/
-│   ├── CONTRIBUTING.md               # 贡献指南
-│   └── PULL_REQUEST_TEMPLATE.md      # Pull Request 模板
-└── docs/agents/
-    ├── issue-tracker.md              # 本地任务管理约定
-    ├── triage-labels.md              # 任务分诊状态映射
-    └── domain.md                     # 领域文档读取规则
-```
+`npm ci` 安装依赖；`npm run dev` 打开 Vite 本地开发环境，访问 `/manager.html`。开发环境使用同一应用实现及独立的 IndexedDB，不包含演示 Star 数据，也不读取 GitHub 页面。完整网页增强需要加载构建后的扩展。
 
-## 任务与规格
+`npm run build` 输出 `dist/`。在 Chrome 的 `chrome://extensions` 或 Edge 的 `edge://extensions` 开启开发者模式，选择“加载已解压的扩展程序”并选中 `dist`。更新构建后重新加载扩展，再刷新 GitHub 页面。生产包不依赖 Vite 服务。
 
-项目使用本地 Markdown 文件管理任务与规格，具体约定见[任务管理说明](docs/agents/issue-tracker.md)：
+## 使用
 
-- 功能规格：`.scratch/<feature-slug>/spec.md`。
-- 实现任务：`.scratch/<feature-slug>/issues/<NN>-<slug>.md`，从 `01` 开始编号，每个任务独立成文件。
-- 分诊状态：在任务文件顶部附近记录 `Status:`，使用[分诊状态映射](docs/agents/triage-labels.md)中定义的状态值。
+1. 在 GitHub 自己完成 Star，或打开已经 Star 的仓库。扩展只在仓库身份及可见 Star 状态都确认时显示备注入口，不代替用户执行平台操作。
+2. 填写备注、个人说明和逗号/换行分隔的标签，明确点击保存。也可通过工具栏编辑当前项目，或进入独立管理页。
+3. 页面未识别时，独立页仍能编辑已有记录，并可按规范 GitHub URL 手工添加“未认领、未确认 Star”的本地记录。
+4. 所有界面提供中文/英文及跟随系统、浅色、深色主题。清除个人内容保留仓库和平台描述。
 
-`.scratch/` 及其内容在实际创建任务时按需添加。
+页面登录名只形成待 API 确认的隔离区域，**不是已连接的平台账号**。登录名不明时按当前浏览器标签页会话隔离；浏览器重启或切换身份后，不自动认领旧记录。旧记录仍保留在独立页。多个区域不会按同名仓库或相似标签合并。
 
-## 领域文档与工程技能
+保存成功后即可离线编辑；关闭弹窗、重启后台及浏览器不会删除已保存的内容。未保存的工具栏草稿不会持久化；浏览器原生关闭弹窗无法拦截，关闭前请点击保存。卸载扩展、删除扩展数据或丢失浏览器配置文件会丢失本地数据；本票尚不提供备份、平台全量同步、Gitee 或 AI。
 
-工程技能的入口为 [AGENTS.md](AGENTS.md)，领域文档采用单上下文布局：根目录的 `GLOSSARY.md` 保存术语，`docs/adr/` 保存架构决策记录。两者按需创建，缺失时不阻塞工作。
+## 验证
 
-读取及维护规则见[领域文档说明](docs/agents/domain.md)。工程技能的仓库配置可直接在 `docs/agents/` 下修改。
+- `npm run check`：TypeScript、ESLint、Prettier 检查。
+- `npm test -- tests/application.test.ts`：应用接口契约（真实 IndexedDB 语义的内存实现，重开数据库、隔离、身份补齐和并发编辑）。
+- `npm test -- tests/page-bridge.test.ts`：GitHub DOM Adapter 的识别与安全降级。
+- `npx playwright install chromium` 后，`npm run build && npm run test:smoke`：加载真实构建扩展，验证网页入口、表单保存、重开、后台重启和识别失败。受控 GitHub DOM fixture 属于浏览器 Adapter seam，不等同于真实登录账号的 Star 验收。
 
-## 参与贡献
+真实平台人工验收步骤见 [浏览器验收](docs/browser-acceptance.md)。本项目不需要云端密钥或自建后端。
 
-提交改动前请阅读[贡献指南](.github/CONTRIBUTING.md)，创建 Pull Request 时填写 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md)。
+## 维护入口
 
-提交信息遵循 Conventional Commits，例如：
-
-```text
-docs: 添加项目说明与协作规范
-```
-
-如需在本地启用仓库提供的[提交信息模板](.gitmessage)，可运行：
-
-```sh
-git config --local commit.template .gitmessage
-```
+- [工程约束](docs/engineering.md)：目录、依赖方向、数据不变量和扩展消息权限。
+- [样式规范](docs/design-system.md)：统一 tokens、共享 UI、主题及语言。
+- [词汇表](GLOSSARY.md)、[已接受的决策](docs/adr/)、[规格和票据](.scratch/star-manager/)。
