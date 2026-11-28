@@ -1,0 +1,8 @@
+{
+  "extensionName": {
+    "message": "Star Manager"
+  },
+  "extensionDescription": {
+    "message": "Local-first notes, explanations and tags for GitHub starred repositories. No account or telemetry."
+  }
+}

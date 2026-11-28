@@ -1,0 +1,259 @@
+import { test, expect } from './fixtures';
+import { githubFixture } from './github-fixture';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const repositoryUrl = 'https://github.com/smoke/example';
+
+test('built extension: confirmed page entry, shared editors, persistence, offline save and safe clear', async ({
+  context,
+  extensionId,
+}, testInfo) => {
+  const manager = await context.newPage();
+  await manager.goto(`chrome-extension://${extensionId}/manager.html`);
+  await manager.getByLabel(/语言|Language/).selectOption('en');
+  await manager.getByLabel('Appearance').selectOption('dark');
+
+  await context.route(repositoryUrl, (route) =>
+    route.fulfill({ contentType: 'text/html', body: githubFixture() }),
+  );
+  const github = await context.newPage();
+  await github.goto(repositoryUrl);
+  await expect(github.getByRole('button', { name: /note/i })).toHaveCount(0);
+  // Only this external DOM fixture simulates the platform response; the extension never performs Star.
+  await github
+    .getByRole('button', { name: 'Star smoke/example', exact: true })
+    .click();
+  await expect(
+    github.getByRole('button', { name: 'Unstar smoke/example', exact: true }),
+  ).toBeVisible();
+  await github.getByRole('button', { name: /note/i }).click();
+  const editor = github.frameLocator('iframe');
+  await editor
+    .getByRole('textbox', { name: 'Note', exact: true })
+    .fill('Read the implementation');
+  await editor
+    .getByRole('textbox', { name: 'Explanation', exact: true })
+    .fill('Personal explanation, not the platform description');
+  await editor
+    .getByRole('textbox', { name: 'Tags', exact: true })
+    .fill(' TypeScript, typescript, JS, javascript');
+  await editor
+    .getByRole('button', { name: 'Save record', exact: true })
+    .click();
+  await expect(
+    editor.getByText('Saved locally', { exact: true }),
+  ).toBeVisible();
+  await github
+    .getByRole('button', { name: 'Close editor', exact: true })
+    .click();
+  await expect(github.getByRole('dialog')).toHaveCount(0);
+  await github.getByRole('button', { name: /note/i }).click();
+  await expect(
+    editor.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('Read the implementation');
+
+  const popup = await context.newPage();
+  await popup.setViewportSize({ width: 420, height: 680 });
+  await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  // A popup opened as a test tab must inspect the actual active GitHub tab, not itself.
+  await github.bringToFront();
+  await popup.reload();
+  await expect(
+    popup.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('Read the implementation');
+  await popup.close();
+
+  const cdp = await context.newCDPSession(manager);
+  await cdp.send('ServiceWorker.enable');
+  await cdp.send('ServiceWorker.stopAllWorkers');
+  await manager.reload();
+  await expect(
+    manager.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('Read the implementation');
+  await context.setOffline(true);
+  await manager
+    .getByRole('textbox', { name: 'Note', exact: true })
+    .fill('Saved while offline');
+  await manager
+    .getByRole('button', { name: 'Save record', exact: true })
+    .click();
+  await expect(
+    manager.getByText('Saved locally', { exact: true }),
+  ).toBeVisible();
+  await manager.reload();
+  await expect(
+    manager.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('Saved while offline');
+  await testInfo.attach('manager-dark', {
+    body: await manager.screenshot(),
+    contentType: 'image/png',
+  });
+  await context.setOffline(false);
+
+  await manager
+    .getByRole('button', { name: 'Clear personal fields', exact: true })
+    .click();
+  await manager
+    .getByRole('dialog', { name: 'Confirm this action' })
+    .getByRole('button', { name: 'Continue', exact: true })
+    .click();
+  await expect(
+    manager.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('');
+  await expect(
+    manager.getByRole('textbox', { name: 'Explanation', exact: true }),
+  ).toHaveValue('');
+  await expect(
+    manager.getByRole('textbox', { name: 'Tags', exact: true }),
+  ).toHaveValue('');
+  await expect(
+    manager.getByText('Description supplied by the platform', { exact: true }),
+  ).toBeVisible();
+});
+
+test('ambiguous repository identity leaves native Star intact and creates no project', async ({
+  context,
+  extensionId,
+}) => {
+  await context.route(repositoryUrl, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: githubFixture({ identity: false, starred: true }),
+    }),
+  );
+  const github = await context.newPage();
+  await github.goto(repositoryUrl);
+  await expect(
+    github.getByRole('button', { name: 'Unstar smoke/example', exact: true }),
+  ).toBeVisible();
+  await expect(github.getByRole('button', { name: /note/i })).toHaveCount(0);
+  await github
+    .getByRole('button', { name: 'Unstar smoke/example', exact: true })
+    .click();
+  await expect(github.getByText('Not starred', { exact: true })).toBeVisible();
+  const manager = await context.newPage();
+  await manager.goto(`chrome-extension://${extensionId}/manager.html`);
+  await manager.getByLabel(/语言|Language/).selectOption('en');
+  await expect(
+    manager.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveCount(0);
+  await expect(
+    manager.getByRole('button', { name: 'Add URL', exact: true }),
+  ).toBeVisible();
+});
+
+test('saved local content and preferences survive a full browser restart', async ({
+  playwright,
+}) => {
+  const profile = await mkdtemp(join(tmpdir(), 'star-manager-smoke-'));
+  const extensionPath = resolve('dist');
+  const launch = () =>
+    playwright.chromium.launchPersistentContext(profile, {
+      channel: 'chromium',
+      headless: true,
+      args: [
+        '--disable-extensions-except=' + extensionPath,
+        '--load-extension=' + extensionPath,
+      ],
+    });
+  let context = await launch();
+  try {
+    const worker =
+      context.serviceWorkers()[0] ??
+      (await context.waitForEvent('serviceworker'));
+    const managerUrl = `chrome-extension://${new URL(worker.url()).hostname}/manager.html`;
+    const first = await context.newPage();
+    await first.goto(managerUrl);
+    await first.getByLabel(/语言|Language/).selectOption('en');
+    await first.getByLabel('Appearance').selectOption('dark');
+    await first
+      .getByLabel('GitHub repository URL', { exact: true })
+      .fill('https://github.com/local/restart');
+    await first.getByRole('button', { name: 'Add URL', exact: true }).click();
+    await first
+      .getByRole('textbox', { name: 'Note', exact: true })
+      .fill('Survives a browser restart');
+    await first
+      .getByRole('button', { name: 'Save record', exact: true })
+      .click();
+    await expect(
+      first.getByText('Saved locally', { exact: true }),
+    ).toBeVisible();
+    await context.close();
+    context = await launch();
+    await context.setOffline(true);
+    const reopened = await context.newPage();
+    await reopened.goto(managerUrl);
+    await expect(
+      reopened.getByRole('textbox', { name: 'Note', exact: true }),
+    ).toHaveValue('Survives a browser restart');
+    await expect(reopened.getByLabel('Appearance')).toHaveValue('dark');
+    await expect(
+      reopened
+        .getByRole('article')
+        .getByText('Unverified local entry · Star not confirmed', {
+          exact: true,
+        }),
+    ).toBeVisible();
+  } finally {
+    await context.close();
+    await rm(profile, { recursive: true, force: true });
+  }
+});
+
+test('two editors preserve a stale draft and require explicit comparison before replacing saved content', async ({
+  context,
+  extensionId,
+}) => {
+  const first = await context.newPage();
+  const managerUrl = `chrome-extension://${extensionId}/manager.html`;
+  await first.goto(managerUrl);
+  await first.getByLabel(/语言|Language/).selectOption('en');
+  await first
+    .getByLabel('GitHub repository URL', { exact: true })
+    .fill('https://github.com/local/concurrent');
+  await first.getByRole('button', { name: 'Add URL', exact: true }).click();
+  await first
+    .getByRole('textbox', { name: 'Note', exact: true })
+    .fill('Original note');
+  await first.getByRole('button', { name: 'Save record', exact: true }).click();
+  await expect(first.getByText('Saved locally', { exact: true })).toBeVisible();
+  const second = await context.newPage();
+  await second.goto(managerUrl);
+  await expect(
+    second.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('Original note');
+  await first
+    .getByRole('textbox', { name: 'Note', exact: true })
+    .fill('My preserved draft');
+  await second
+    .getByRole('textbox', { name: 'Note', exact: true })
+    .fill('Saved by the other editor');
+  await second
+    .getByRole('button', { name: 'Save record', exact: true })
+    .click();
+  await expect(
+    first.getByRole('button', { name: 'Save record', exact: true }),
+  ).toBeDisabled();
+  await expect(
+    first.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('My preserved draft');
+  await first
+    .getByRole('button', { name: 'Refresh saved version', exact: true })
+    .click();
+  await expect(
+    first
+      .getByRole('region', { name: 'Latest saved version' })
+      .getByText('Saved by the other editor', { exact: true }),
+  ).toBeVisible();
+  await first
+    .getByRole('button', { name: 'Keep my draft for next save', exact: true })
+    .click();
+  await first.getByRole('button', { name: 'Save record', exact: true }).click();
+  await expect(first.getByText('Saved locally', { exact: true })).toBeVisible();
+  await expect(
+    second.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('My preserved draft');
+});
