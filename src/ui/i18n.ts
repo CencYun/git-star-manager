@@ -16,19 +16,19 @@ export const en = {
   retry: 'Try again',
   refresh: 'Refresh records',
   openManager: 'Open manager',
-  openRepository: 'Open repository on GitHub (new tab)',
+  openRepository: 'Open repository (new tab)',
   newTab: 'opens in a new tab',
   emptyTitle: 'Give your next Star some context.',
   emptyBody:
-    'Open a GitHub repository you have starred, then use the page’s “Add note” entry or this extension’s toolbar popup. Your personal records will appear here.',
+    'Open a starred GitHub or Gitee repository, then use the page’s “Note” entry or this extension’s toolbar popup. Your personal records will appear here.',
   emptyAlternative:
-    'Page recognition unavailable? Add a GitHub URL below as an unverified local entry.',
-  localWorkflow: 'Star on GitHub → add your context → find it here',
+    'Page recognition unavailable? Add a GitHub or Gitee URL below as an unverified local entry.',
+  localWorkflow: 'Star on GitHub or Gitee → add your context → find it here',
   addTitle: 'Add a local entry',
   addDescription:
     'This only creates an unclaimed local record. It does not Star a repository or verify its existence or your account.',
-  repositoryUrl: 'GitHub repository URL',
-  urlPlaceholder: 'https://github.com/owner/repository',
+  repositoryUrl: 'GitHub or Gitee repository URL',
+  urlPlaceholder: 'https://gitee.com/owner/repository',
   add: 'Add URL',
   adding: 'Adding…',
   pendingAccount: 'Pending account',
@@ -42,11 +42,11 @@ export const en = {
   apiPending: 'Pending API confirmation',
   apiDescription:
     'Page observations are provisional, not a complete or API-verified Star list.',
-  platformDescription: 'GitHub description',
+  platformDescription: 'Original platform description',
   noDescription: 'No platform description was available.',
   personalHeading: 'Your personal record',
   personalDescription:
-    'Separate from GitHub metadata. Only you control these fields.',
+    'Separate from platform metadata. Only you control these fields.',
   note: 'Note',
   notePlaceholder: 'What made this worth keeping?',
   explanation: 'Explanation',
@@ -81,7 +81,7 @@ export const en = {
   storageError:
     'Local storage could not be accessed. Your unsaved edits are kept here. Try again.',
   invalidError:
-    'The input is invalid. Use a full GitHub repository URL and check the field lengths.',
+    'The input is invalid. Use a full HTTPS GitHub or Gitee repository URL and check the field lengths.',
   forbiddenError:
     'This action is not allowed in the current context. Open the manager to continue.',
   extensionOnlyError:
@@ -94,14 +94,14 @@ export const en = {
   confirmTitle: 'Confirm this action',
   cancel: 'Cancel',
   continue: 'Continue',
-  popupTitle: 'Current repository',
+  popupTitle: 'Repository shortcuts',
   popupHint: 'Save before closing the popup, or continue in the manager.',
   unsupported:
-    'This tab is not a supported GitHub repository page. Open a starred repository on GitHub to add a note.',
+    'This tab is not a supported GitHub or Gitee repository page. Open a starred repository on either platform to add a note.',
   notStarred:
-    'This repository has not been confirmed as starred. Star it on GitHub, then reopen this popup.',
+    'This repository has not been confirmed as starred. Star it on its platform, then reopen this popup.',
   unrecognized:
-    'The repository or Star state could not be safely recognized. GitHub is unchanged. You can add an unverified URL in the manager.',
+    'The repository or Star state could not be safely recognized. The platform is unchanged. You can add an unverified URL in the manager.',
   missingProject:
     'This project is not in your local library. Open the manager to choose a known project; no record was created.',
   noSelection: 'Select a project to view your personal record.',
@@ -112,6 +112,27 @@ export const en = {
   skipToContent: 'Skip to main content',
   refreshKept: 'Records refreshed. Your draft is unchanged.',
   pendingEditsWarning: 'Unsaved edits are not yet stored. Save before leaving.',
+  github: 'GitHub',
+  gitee: 'Gitee',
+  starCancelled: 'Star cancelled · personal record retained',
+  pageEnhancements: 'Page notes',
+  pageEnhancementsHelp:
+    'Show note shortcuts on repository and Star list pages. Gitee is off until you enable it and grant access. Turning either platform off keeps all local records.',
+  enablePageNotes: 'Enable page notes',
+  disablePageNotes: 'Disable page notes',
+  pageNotesEnabled: 'Enabled',
+  pageNotesDisabled: 'Off',
+  changingPageNotes: 'Updating page notes…',
+  pagePermissionDenied: 'Permission was not granted; page notes remain off.',
+  currentRepository: 'Current repository',
+  recentlyModified: 'Recently modified personal records',
+  recentlyStarred: 'Recently starred · known times only',
+  noRecentRecords: 'No personal records have been saved yet.',
+  noKnownStars:
+    'No confirmed Star times are available. Unknown times are not estimated.',
+  syncStatus: 'Sync status',
+  syncNotConnected:
+    'No accounts connected · records are local only. Platform sync is not available.',
 } as const;
 
 const zh: Record<keyof typeof en, string> = {
@@ -132,19 +153,19 @@ const zh: Record<keyof typeof en, string> = {
   retry: '重试',
   refresh: '刷新记录',
   openManager: '打开管理页',
-  openRepository: '在 GitHub 打开仓库（新标签页）',
+  openRepository: '打开仓库（新标签页）',
   newTab: '在新标签页打开',
   emptyTitle: '为下一次 Star 留下些上下文。',
   emptyBody:
-    '打开已 Star 的 GitHub 仓库，使用网页上的“添加备注”入口或扩展工具栏弹窗。你的个人记录将在这里呈现。',
+    '打开已 Star 的 GitHub 或 Gitee 仓库，使用网页上的“备注”入口或扩展工具栏弹窗。你的个人记录将在这里呈现。',
   emptyAlternative:
-    '网页无法识别？可在下方添加 GitHub URL，建立未经验证的本地记录。',
-  localWorkflow: '在 GitHub Star → 记录个人理解 → 在这里管理',
+    '网页无法识别？可在下方添加 GitHub 或 Gitee URL，建立未经验证的本地记录。',
+  localWorkflow: '在 GitHub 或 Gitee Star → 记录个人理解 → 在这里管理',
   addTitle: '添加本地记录',
   addDescription:
     '仅创建待认领的本地记录，不会执行 Star，也不验证仓库是否存在或账号归属。',
-  repositoryUrl: 'GitHub 仓库 URL',
-  urlPlaceholder: 'https://github.com/owner/repository',
+  repositoryUrl: 'GitHub 或 Gitee 仓库 URL',
+  urlPlaceholder: 'https://gitee.com/owner/repository',
   add: '添加 URL',
   adding: '正在添加…',
   pendingAccount: '账号待确认',
@@ -156,10 +177,10 @@ const zh: Record<keyof typeof en, string> = {
   unverified: '未经验证的本地记录 · Star 未确认',
   apiPending: '待 API 确认',
   apiDescription: '网页观察仅为临时状态，不代表完整或经 API 验证的 Star 列表。',
-  platformDescription: 'GitHub 平台描述',
+  platformDescription: '平台原始描述',
   noDescription: '暂无平台描述。',
   personalHeading: '你的个人管理记录',
-  personalDescription: '独立于 GitHub 平台元数据，仅由你维护。',
+  personalDescription: '独立于平台元数据，仅由你维护。',
   note: '备注',
   notePlaceholder: '为什么值得收藏？',
   explanation: '说明',
@@ -192,7 +213,8 @@ const zh: Record<keyof typeof en, string> = {
   noTags: '无标签',
   blank: '空',
   storageError: '无法访问本地存储。未保存的修改仍保留在当前界面，请重试。',
-  invalidError: '输入无效，请使用完整 GitHub 仓库 URL，并检查字段长度。',
+  invalidError:
+    '输入无效，请使用完整的 HTTPS GitHub 或 Gitee 仓库 URL，并检查字段长度。',
   forbiddenError: '当前环境不允许此操作，请打开管理页继续。',
   extensionOnlyError:
     '此操作需要已安装的扩展。浏览器开发模式下，请在本地管理页添加仓库 URL。',
@@ -203,13 +225,13 @@ const zh: Record<keyof typeof en, string> = {
   confirmTitle: '确认此操作',
   cancel: '取消',
   continue: '继续',
-  popupTitle: '当前仓库',
+  popupTitle: '仓库快捷入口',
   popupHint: '请先保存再关闭弹窗，或前往管理页继续。',
   unsupported:
-    '当前标签页不是支持的 GitHub 仓库页。请打开已 Star 的 GitHub 仓库，再添加备注。',
-  notStarred: '尚未确认此仓库已 Star。请先在 GitHub Star，再重新打开弹窗。',
+    '当前标签页不是支持的 GitHub 或 Gitee 仓库页。请打开任一平台已 Star 的仓库，再添加备注。',
+  notStarred: '尚未确认此仓库已 Star。请先在所属平台 Star，再重新打开弹窗。',
   unrecognized:
-    '无法安全识别仓库或 Star 状态，未修改 GitHub。你可以在管理页手动添加未经验证的 URL。',
+    '无法安全识别仓库或 Star 状态，未修改平台页面。你可以在管理页手动添加未经验证的 URL。',
   missingProject:
     '本地项目库中没有此项目。请打开管理页选择已知项目；此操作未创建任何记录。',
   noSelection: '选择一个项目，查看个人管理记录。',
@@ -220,6 +242,25 @@ const zh: Record<keyof typeof en, string> = {
   skipToContent: '跳至主要内容',
   refreshKept: '记录已刷新，你的草稿未变。',
   pendingEditsWarning: '修改尚未保存，离开前请先保存。',
+  github: 'GitHub',
+  gitee: 'Gitee',
+  starCancelled: '已取消 Star · 个人记录已保留',
+  pageEnhancements: '网页备注',
+  pageEnhancementsHelp:
+    '在仓库页和 Star 列表页显示备注快捷入口。Gitee 默认关闭，需主动启用并授予访问权限。关闭任一平台的网页备注都不会删除本地记录。',
+  enablePageNotes: '启用网页备注',
+  disablePageNotes: '关闭网页备注',
+  pageNotesEnabled: '已启用',
+  pageNotesDisabled: '已关闭',
+  changingPageNotes: '正在更新网页备注…',
+  pagePermissionDenied: '未获得访问权限，网页备注仍保持关闭。',
+  currentRepository: '当前仓库',
+  recentlyModified: '最近修改的个人记录',
+  recentlyStarred: '最近 Star · 仅含已知时间',
+  noRecentRecords: '尚未保存个人记录。',
+  noKnownStars: '暂无已确认的 Star 时间，不会推测未知时间。',
+  syncStatus: '同步状态',
+  syncNotConnected: '尚未连接账号 · 记录仅保存在本地，平台同步尚不可用。',
 };
 
 export type TranslationKey = keyof typeof en;

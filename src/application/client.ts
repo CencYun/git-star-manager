@@ -1,6 +1,7 @@
 import type {
   AppSnapshot,
   PageContext,
+  Platform,
   Preferences,
   RecordFields,
 } from './types';
@@ -18,6 +19,7 @@ export interface ApplicationClient {
   ): Promise<void>;
   clearRecord(id: string, expectedRevision: number): Promise<void>;
   setPreferences(preferences: Preferences): Promise<void>;
+  setPageEnhancement(platform: Platform, enabled: boolean): Promise<boolean>;
   getCurrentProject(): Promise<PageContext>;
   openManager(projectId?: string): Promise<void>;
 }

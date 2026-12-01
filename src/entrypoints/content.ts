@@ -1,95 +1,182 @@
 import tokens from '../ui/styles/tokens.css?inline';
-import { CHANGED, PAGE_CONTEXT, request } from '../runtime/messages';
+import {
+  CHANGED,
+  PAGE_ACCESS,
+  PAGE_CONTEXT,
+  request,
+} from '../runtime/messages';
 import type {
   PageContext,
   PageObservation,
   Preferences,
 } from '../application/types';
-import { inspectGithubPage, isGithubRepositoryPath } from '../page/adapter';
+import {
+  inspectPlatformPage,
+  platformForPage,
+  type PageEntry,
+} from '../page/adapter';
 import { messages } from '../ui/i18n';
 
 const CHANNEL = 'star-manager:editor';
+const INSTALLATION = '__starManagerPageBridge';
+const globals = globalThis as typeof globalThis & { [INSTALLATION]?: boolean };
+const ENTRY_STYLE = `${tokens}\n:host{all:initial}*{box-sizing:border-box}button{font:14px var(--sm-font,system-ui,sans-serif);border:1px solid var(--sm-border);border-radius:var(--sm-radius);background:var(--sm-surface);color:var(--sm-text);padding:7px 12px;cursor:pointer}button:focus-visible{outline:2px solid var(--sm-focus);outline-offset:3px}`;
 
 function extensionUrl(path: string): string | null {
   try {
-    return chrome.runtime.getURL(path);
+    return chrome.runtime.id ? chrome.runtime.getURL(path) : null;
   } catch {
     return null;
   }
 }
 
 function install() {
-  const host = document.createElement('div');
-  host.dataset.starManagerHost = '';
-  const shadow = host.attachShadow({ mode: 'open' });
-  const style = document.createElement('style');
-  style.textContent = `${tokens}\n:host{all:initial}*{box-sizing:border-box}.entry{position:fixed;z-index:2147483646;right:20px;bottom:20px;font:14px var(--sm-font,system-ui,sans-serif);color:var(--sm-text)}.entry button{display:block;border:1px solid var(--sm-border);border-radius:var(--sm-radius);background:var(--sm-surface);color:var(--sm-text);padding:9px 14px;box-shadow:var(--sm-shadow);cursor:pointer}.entry button:focus-visible,.close:focus-visible{outline:2px solid var(--sm-focus);outline-offset:3px}.entry .hint{font-size:12px;padding:6px 10px;color:var(--sm-text-muted)}.veil{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:var(--sm-overlay)}.dialog{position:relative;width:min(720px,94vw);height:min(780px,92vh);border-radius:var(--sm-radius-lg);background:var(--sm-surface);box-shadow:var(--sm-shadow);overflow:hidden}.dialog iframe{width:100%;height:100%;border:0}.close{position:absolute;z-index:1;right:8px;top:8px;width:32px;height:32px;border-radius:50%;border:1px solid var(--sm-border);background:var(--sm-surface);color:var(--sm-text);font-size:20px;cursor:pointer}`;
-  shadow.append(style);
-  document.documentElement.append(host);
+  if (globals[INSTALLATION] || window.top !== window) return;
+  const pagePlatform = platformForPage(location.href);
+  if (!pagePlatform) return;
+  const platform = pagePlatform;
+  globals[INSTALLATION] = true;
 
-  let entry: HTMLDivElement | null = null;
+  type EntryUi = {
+    host: HTMLElement;
+    button: HTMLButtonElement;
+    id: string | null;
+  };
+  type Observed = { signature: string; projectId: string | null };
+  let preferences: Preferences | null = null;
+  let enabled = false;
+  let disposed = false;
+  let generation = 0;
+  let scheduled: number | undefined;
+  let refreshing: Promise<void> | null = null;
+  let refreshAgain = false;
+  let pumping: Promise<void> | null = null;
+  let host: HTMLDivElement | null = null;
+  let shadow: ShadowRoot | null = null;
   let dialog: HTMLDivElement | null = null;
   let iframe: HTMLIFrameElement | null = null;
   let restoreFocus: HTMLElement | null = null;
-  let preferences: Preferences | null = null;
   let t = messages('zh-CN');
-  const observedProjects = new Map<string, string>();
-  const pendingObservations = new Map<string, Promise<{ projectId: string }>>();
+  const owned = new WeakSet<Node>();
+  const entries = new Map<HTMLElement | null, EntryUi>();
+  const observed = new Map<string, Observed>();
+  let liveRows = new WeakMap<HTMLElement, Observed>();
+  let desired = new Map<string, PageObservation>();
+  let pageEntries: PageEntry[] = [];
+  const colorScheme = matchMedia('(prefers-color-scheme: dark)');
 
-  function applyTheme() {
-    const theme = preferences?.theme ?? 'system';
-    host.dataset.theme =
-      theme === 'system'
-        ? matchMedia('(prefers-color-scheme: dark)').matches
-          ? 'dark'
-          : 'light'
-        : theme;
+  function identity(observation: PageObservation) {
+    const url =
+      platform === 'github' ? observation.url.toLowerCase() : observation.url;
+    const login =
+      platform === 'github'
+        ? observation.viewerLogin?.toLowerCase()
+        : observation.viewerLogin;
+    return `${url}\u0000${observation.stableId ?? ''}\u0000${login ?? ''}`;
   }
 
-  async function refreshPreferences() {
-    try {
-      preferences = await request({ type: 'page-preferences' });
-      t = messages(preferences.locale);
-      applyTheme();
-      if (entry?.dataset.kind === 'note') {
-        const button = shadow.querySelector<HTMLButtonElement>('.entry button');
-        if (button) {
-          button.textContent = t.note;
-          button.setAttribute('aria-label', t.editNote);
-        }
-      } else if (entry?.dataset.kind === 'hint') {
-        const button = shadow.querySelector<HTMLButtonElement>('.entry button');
-        if (button) button.textContent = t.pageFallback;
-      }
-      dialog?.setAttribute('aria-label', t.editorTitle);
-      if (iframe) iframe.title = t.editorTitle;
-      shadow.querySelector('.close')?.setAttribute('aria-label', t.closeEditor);
-    } catch {
-      /* extension may be reloading */
+  function theme() {
+    return preferences?.theme === 'system'
+      ? colorScheme.matches
+        ? 'dark'
+        : 'light'
+      : (preferences?.theme ?? 'light');
+  }
+
+  function applyPreferences() {
+    if (host) host.dataset.theme = theme();
+    for (const entry of entries.values()) {
+      entry.host.dataset.theme = theme();
+      entry.button.textContent = entry.id ? t.note : t.pageFallback;
+      entry.button.setAttribute(
+        'aria-label',
+        entry.id ? t.editNote : t.pageFallback,
+      );
     }
+    dialog?.setAttribute('aria-label', t.editorTitle);
+    if (iframe) iframe.title = t.editorTitle;
+    shadow?.querySelector('.close')?.setAttribute('aria-label', t.closeEditor);
   }
 
   function closeDialog() {
     dialog?.remove();
     dialog = null;
     iframe = null;
-    restoreFocus?.focus();
+    if (restoreFocus?.isConnected) restoreFocus.focus();
     restoreFocus = null;
   }
 
-  function requestClose() {
-    iframe?.contentWindow?.postMessage(
-      { channel: CHANNEL, type: 'request-close' },
-      '*',
-    );
+  function removeUi() {
+    closeDialog();
+    for (const entry of entries.values()) entry.host.remove();
+    entries.clear();
+    host?.remove();
+    host = null;
+    shadow = null;
   }
 
-  function openEditor(id: string, trigger: HTMLElement) {
-    if (dialog) return;
-    const editorUrl = extensionUrl(
-      `editor.html?project=${encodeURIComponent(id)}`,
+  function deactivate() {
+    enabled = false;
+    generation++;
+    observer.disconnect();
+    clearTimeout(scheduled);
+    scheduled = undefined;
+    desired.clear();
+    observed.clear();
+    liveRows = new WeakMap();
+    pageEntries = [];
+    removeUi();
+  }
+
+  function ensureHost() {
+    if (host?.isConnected && shadow) return shadow;
+    host = document.createElement('div');
+    host.dataset.starManagerHost = '';
+    owned.add(host);
+    shadow = host.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `${ENTRY_STYLE}\n.floating{position:fixed;z-index:2147483646;right:20px;bottom:20px}.veil{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:var(--sm-overlay)}.dialog{position:relative;width:min(720px,94vw);height:min(780px,92vh);border-radius:var(--sm-radius-lg);background:var(--sm-surface);box-shadow:var(--sm-shadow);overflow:hidden}.dialog iframe{width:100%;height:100%;border:0}.close{position:absolute;z-index:1;right:8px;top:8px;width:32px;height:32px;padding:0;border-radius:50%;font-size:20px}`;
+    shadow.append(style);
+    host.dataset.theme = theme();
+    document.documentElement.append(host);
+    return shadow;
+  }
+
+  function editorOrigin() {
+    const href = extensionUrl('');
+    if (!href) return null;
+    const url = new URL(href);
+    return `${url.protocol}//${url.host}`;
+  }
+
+  function requestClose() {
+    const origin = editorOrigin();
+    if (origin)
+      iframe?.contentWindow?.postMessage(
+        { channel: CHANNEL, type: 'request-close' },
+        origin,
+      );
+  }
+
+  function openEditor(id: string, key: string, trigger: HTMLElement) {
+    if (!enabled || dialog) return;
+    if (
+      !inspectPlatformPage(document, location.href).entries.some(
+        (entry) =>
+          entry.observation.starred && identity(entry.observation) === key,
+      )
+    ) {
+      evaluate();
+      return;
+    }
+    const url = extensionUrl(
+      `editor.html?project=${encodeURIComponent(id)}&parentOrigin=${encodeURIComponent(location.origin)}`,
     );
-    if (!editorUrl) return;
+    if (!url) {
+      dispose();
+      return;
+    }
+    const root = ensureHost();
     restoreFocus = trigger;
     dialog = document.createElement('div');
     dialog.className = 'veil';
@@ -106,130 +193,278 @@ function install() {
     close.addEventListener('click', requestClose);
     iframe = document.createElement('iframe');
     iframe.title = t.editorTitle;
-    iframe.src = editorUrl;
+    iframe.src = url;
     frame.append(close, iframe);
     dialog.append(frame);
-    shadow.append(dialog);
+    root.append(dialog);
     close.focus();
   }
 
-  async function openManager() {
-    try {
-      await request({ type: 'open-manager' });
-    } catch {
-      /* extension may be reloading */
-    }
-  }
-
-  function renderHint() {
-    if (entry?.dataset.kind === 'hint') return;
-    entry?.remove();
-    entry = document.createElement('div');
-    entry.className = 'entry';
-    entry.dataset.kind = 'hint';
+  function renderEntry(
+    target: HTMLElement | null,
+    id: string | null,
+    key = '',
+  ) {
+    const current = entries.get(target);
+    if (current?.id === id && current.host.isConnected) return;
+    current?.host.remove();
+    const entryHost = document.createElement('span');
+    entryHost.dataset.starManagerEntry = '';
+    entryHost.dataset.theme = theme();
+    owned.add(entryHost);
+    const root = entryHost.attachShadow({ mode: 'open' });
+    const style = document.createElement('style');
+    style.textContent = `${ENTRY_STYLE}\n:host{display:inline-block;margin:6px}button{white-space:nowrap}`;
     const button = document.createElement('button');
-    button.className = 'hint';
     button.type = 'button';
-    button.textContent = t.pageFallback;
+    button.textContent = id ? t.note : t.pageFallback;
+    button.setAttribute('aria-label', id ? t.editNote : t.pageFallback);
     button.addEventListener('click', () => {
-      void openManager();
+      if (!enabled) return;
+      if (id) openEditor(id, key, button);
+      else void request({ type: 'open-manager' }).catch(() => deactivate());
     });
-    entry.append(button);
-    shadow.append(entry);
+    root.append(style, button);
+    if (target) target.append(entryHost);
+    else {
+      entryHost.className = 'floating';
+      ensureHost().append(entryHost);
+    }
+    entries.set(target, { host: entryHost, button, id });
   }
 
-  function renderNote(id: string) {
-    if (entry?.dataset.kind === 'note' && entry.dataset.projectId === id)
-      return;
-    entry?.remove();
-    entry = document.createElement('div');
-    entry.className = 'entry';
-    entry.dataset.kind = 'note';
-    entry.dataset.projectId = id;
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = t.note;
-    button.setAttribute('aria-label', t.editNote);
-    button.addEventListener('click', () => openEditor(id, button));
-    entry.append(button);
-    shadow.append(entry);
+  function schedule() {
+    if (!enabled || disposed || scheduled !== undefined) return;
+    scheduled = window.setTimeout(() => {
+      scheduled = undefined;
+      evaluate();
+    }, 100);
   }
 
-  async function evaluate(): Promise<PageContext> {
-    const currentUrl = location.href;
-    const page = inspectGithubPage(document, currentUrl);
-    if (page.kind !== 'starred') {
-      if (
-        page.kind === 'unrecognized' &&
-        isGithubRepositoryPath(currentUrl) &&
-        document.querySelector(
-          'meta[name="octolytics-dimension-repository_nwo"]',
-        )
-      )
-        renderHint();
-      else {
-        entry?.remove();
-        entry = null;
+  function pump(): Promise<void> {
+    if (pumping) return pumping;
+    const started = generation;
+    pumping = (async () => {
+      while (enabled && !disposed) {
+        const next = desired.entries().next().value;
+        if (!next) return;
+        const [key, observation] = next;
+        const signature = JSON.stringify(observation);
+        if (observed.get(key)?.signature === signature) {
+          desired.delete(key);
+          continue;
+        }
+        const version = generation;
+        try {
+          const result = await request({ type: 'observe', observation });
+          if (!enabled || version !== generation) return;
+          observed.delete(key);
+          const cached = { signature, projectId: result.projectId };
+          observed.set(key, cached);
+          for (const entry of pageEntries) {
+            if (
+              entry.target &&
+              identity(entry.observation) === key &&
+              JSON.stringify(entry.observation) === signature
+            )
+              liveRows.set(entry.target, cached);
+          }
+          if (JSON.stringify(desired.get(key)) === signature)
+            desired.delete(key);
+          if (observed.size > 512) {
+            const oldest = observed.keys().next().value;
+            if (oldest !== undefined) observed.delete(oldest);
+          }
+          schedule();
+        } catch {
+          // Failed access or an invalidated runtime must not leave actionable stale UI.
+          if (version === generation) deactivate();
+          return;
+        }
       }
+    })().finally(() => {
+      pumping = null;
+      if (enabled && started !== generation) schedule();
+    });
+    return pumping;
+  }
+
+  function evaluate() {
+    if (!enabled || !preferences || disposed) return;
+    const page = inspectPlatformPage(document, location.href);
+    pageEntries = page.entries;
+    const current = new Map<string, Observed>();
+    for (const entry of pageEntries) {
+      const key = identity(entry.observation);
+      const cached =
+        observed.get(key) ??
+        (entry.target ? liveRows.get(entry.target) : undefined);
+      if (cached && cached.signature === JSON.stringify(entry.observation))
+        current.set(key, cached);
+    }
+    desired = new Map();
+    for (const entry of pageEntries) {
+      const key = identity(entry.observation);
+      if (!current.has(key)) desired.set(key, entry.observation);
+    }
+    const visibleTargets = new Set<HTMLElement | null>();
+    for (const entry of page.entries) {
+      const observation = entry.observation;
+      if (!observation.starred) continue;
+      const key = identity(observation);
+      const cached = current.get(key);
+      if (
+        !cached ||
+        cached.signature !== JSON.stringify(observation) ||
+        !cached.projectId
+      )
+        continue;
+      visibleTargets.add(entry.target);
+      renderEntry(entry.target, cached.projectId, key);
+    }
+    if (
+      page.kind === 'unrecognized' &&
+      document.querySelector(
+        'meta[name="octolytics-dimension-repository_nwo"], body.git-project .star-container',
+      )
+    ) {
+      visibleTargets.add(null);
+      renderEntry(null, null);
+    }
+    for (const [target, entry] of entries) {
+      if (!visibleTargets.has(target) || (target && !target.isConnected)) {
+        entry.host.remove();
+        entries.delete(target);
+      }
+    }
+    void pump();
+  }
+
+  async function context(): Promise<PageContext> {
+    if (!enabled || !preferences)
+      return { projectId: null, reason: 'unsupported' };
+    const page = inspectPlatformPage(document, location.href);
+    if (page.kind !== 'repository')
       return {
         projectId: null,
-        reason:
-          page.kind === 'unsupported'
-            ? 'unsupported'
-            : page.kind === 'not-starred'
-              ? 'not-starred'
-              : 'unrecognized',
+        reason: page.kind === 'unsupported' ? 'unsupported' : 'unrecognized',
       };
-    }
-    const key = `${page.url}\u0000${page.stableId ?? ''}\u0000${page.viewerLogin ?? ''}`;
-    const knownProjectId = observedProjects.get(key);
-    if (knownProjectId) {
-      renderNote(knownProjectId);
-      return { projectId: knownProjectId, reason: 'ready' };
-    }
-    entry?.remove();
-    entry = null;
-    try {
-      const observation: PageObservation = {
-        url: page.url,
-        stableId: page.stableId,
-        platformDescription: page.platformDescription,
-        viewerLogin: page.viewerLogin,
-        starred: true,
-      };
-      let pending = pendingObservations.get(key);
-      if (!pending) {
-        pending = request({ type: 'observe', observation });
-        pendingObservations.set(key, pending);
-      }
-      const result = await pending;
-      const current = inspectGithubPage(document, location.href);
-      const currentKey =
-        current.kind === 'starred'
-          ? `${current.url}\u0000${current.stableId ?? ''}\u0000${current.viewerLogin ?? ''}`
-          : '';
-      if (location.href !== currentUrl || currentKey !== key)
-        return { projectId: null, reason: 'unrecognized' };
-      observedProjects.set(key, result.projectId);
-      renderNote(result.projectId);
-      return { projectId: result.projectId, reason: 'ready' };
-    } catch {
+    const entry: PageEntry | undefined = page.entries[0];
+    if (!entry) return { projectId: null, reason: 'unrecognized' };
+    evaluate();
+    await pump();
+    if (!enabled) return { projectId: null, reason: 'unsupported' };
+    const currentPage = inspectPlatformPage(document, location.href);
+    const current =
+      currentPage.kind === 'repository' ? currentPage.entries[0] : undefined;
+    if (
+      !current ||
+      JSON.stringify(current.observation) !== JSON.stringify(entry.observation)
+    )
       return { projectId: null, reason: 'unrecognized' };
-    } finally {
-      pendingObservations.delete(key);
-    }
+    if (!current.observation.starred)
+      return { projectId: null, reason: 'not-starred' };
+    const cached = observed.get(identity(current.observation));
+    return cached?.projectId
+      ? { projectId: cached.projectId, reason: 'ready' }
+      : { projectId: null, reason: 'unrecognized' };
   }
 
-  const onLocationChange = () => {
-    void evaluate();
+  function refresh(): Promise<void> {
+    if (disposed) return Promise.resolve();
+    if (refreshing) {
+      refreshAgain = true;
+      return refreshing;
+    }
+    const version = generation;
+    refreshing = (async () => {
+      let deadline: number | undefined;
+      try {
+        // ES2022 does not expose Promise.withResolvers.
+        const timeout = new Promise<never>((_, reject) => {
+          deadline = window.setTimeout(
+            () => reject(new Error('unavailable')),
+            5000,
+          );
+        });
+        const [access, nextPreferences] = await Promise.race([
+          Promise.all([
+            request({ type: 'page-access' }),
+            request({ type: 'page-preferences' }),
+          ]),
+          timeout,
+        ]);
+        if (disposed) return;
+        if (version !== generation) {
+          refreshAgain = true;
+          return;
+        }
+        preferences = nextPreferences;
+        t = messages(preferences.locale);
+        if (!access.enabled || !preferences.pageEnhancements[platform]) {
+          deactivate();
+          return;
+        }
+        enabled = true;
+        observer.observe(document.documentElement, {
+          subtree: true,
+          childList: true,
+          characterData: true,
+          attributes: true,
+          attributeFilter: [
+            'aria-label',
+            'aria-disabled',
+            'aria-hidden',
+            'aria-busy',
+            'disabled',
+            'hidden',
+            'class',
+            'action',
+            'style',
+            'content',
+            'href',
+            'data-remote',
+          ],
+        });
+        applyPreferences();
+        evaluate();
+      } catch {
+        if (!extensionUrl('')) dispose();
+        else deactivate();
+      } finally {
+        clearTimeout(deadline);
+      }
+    })().finally(() => {
+      refreshing = null;
+      if (refreshAgain && !disposed) {
+        refreshAgain = false;
+        void refresh();
+      }
+    });
+    return refreshing;
+  }
+
+  const observer = new MutationObserver((mutations) => {
+    if (
+      mutations.some(
+        (mutation) =>
+          !owned.has(mutation.target) &&
+          (mutation.type !== 'childList' ||
+            [...mutation.addedNodes, ...mutation.removedNodes].some(
+              (node) => !owned.has(node),
+            )),
+      )
+    )
+      schedule();
+  });
+  const onRefresh = () => {
+    void refresh();
   };
-  const onParentMessage = (event: MessageEvent<unknown>) => {
-    const extensionOrigin = extensionUrl('');
+  const onMessage = (event: MessageEvent<unknown>) => {
     if (
       !iframe?.contentWindow ||
       event.source !== iframe.contentWindow ||
-      !extensionOrigin ||
-      event.origin !== new URL(extensionOrigin).origin ||
+      event.origin !== editorOrigin() ||
       !event.data ||
       typeof event.data !== 'object' ||
       !('channel' in event.data) ||
@@ -245,74 +480,69 @@ function install() {
       requestClose();
     }
   };
-  const mutationObserver = new MutationObserver(onLocationChange);
-  mutationObserver.observe(document.documentElement, {
-    subtree: true,
-    childList: true,
-    attributes: true,
-    attributeFilter: [
-      'aria-label',
-      'disabled',
-      'hidden',
-      'class',
-      'action',
-      'style',
-      'content',
-      'href',
-    ],
-  });
-  window.addEventListener('popstate', onLocationChange);
-  window.addEventListener('hashchange', onLocationChange);
-  window.addEventListener('turbo:load', onLocationChange);
-  window.addEventListener('message', onParentMessage);
-  document.addEventListener('keydown', onKeyDown);
-
-  const changedListener = (message: unknown) => {
-    if (
-      !message ||
-      typeof message !== 'object' ||
-      !('type' in message) ||
-      message.type !== CHANGED
-    )
-      return;
-    void refreshPreferences();
-  };
-  try {
-    chrome.runtime.onMessage.addListener(changedListener);
-  } catch {
-    /* extension context may already be invalid */
-  }
   const runtimeListener = (
     message: unknown,
     _sender: chrome.runtime.MessageSender,
     sendResponse: (response?: unknown) => void,
   ) => {
-    if (
-      !message ||
-      typeof message !== 'object' ||
-      !('type' in message) ||
-      message.type !== PAGE_CONTEXT
-    )
+    if (!message || typeof message !== 'object' || !('type' in message))
       return false;
-    void evaluate()
-      .then(sendResponse)
-      .catch(() =>
-        sendResponse({
-          projectId: null,
-          reason: 'unrecognized',
-        } satisfies PageContext),
-      );
-    return true;
+    if (
+      message.type === PAGE_ACCESS &&
+      'enabled' in message &&
+      typeof message.enabled === 'boolean'
+    ) {
+      if (!message.enabled) deactivate();
+      else void refresh();
+    } else if (message.type === CHANGED) void refresh();
+    else if (message.type === PAGE_CONTEXT) {
+      void context()
+        .then(sendResponse)
+        .catch(() =>
+          sendResponse({
+            projectId: null,
+            reason: 'unrecognized',
+          } satisfies PageContext),
+        );
+      return true;
+    }
+    return false;
   };
+  const navigationEvents = ['popstate', 'hashchange', 'turbo:load', 'pjax:end'];
+  function dispose() {
+    if (disposed) return;
+    deactivate();
+    disposed = true;
+    delete globals[INSTALLATION];
+    clearInterval(heartbeat);
+    for (const event of navigationEvents)
+      window.removeEventListener(event, schedule);
+    window.removeEventListener('focus', onRefresh);
+    document.removeEventListener('visibilitychange', onRefresh);
+    window.removeEventListener('message', onMessage);
+    document.removeEventListener('keydown', onKeyDown);
+    colorScheme.removeEventListener('change', applyPreferences);
+    try {
+      chrome.runtime.onMessage.removeListener(runtimeListener);
+    } catch {
+      /* Invalidated context. */
+    }
+  }
+  for (const event of navigationEvents)
+    window.addEventListener(event, schedule);
+  window.addEventListener('focus', onRefresh);
+  document.addEventListener('visibilitychange', onRefresh);
+  window.addEventListener('message', onMessage);
+  document.addEventListener('keydown', onKeyDown);
+  colorScheme.addEventListener('change', applyPreferences);
+  const heartbeat = setInterval(onRefresh, 15000);
   try {
     chrome.runtime.onMessage.addListener(runtimeListener);
   } catch {
-    /* extension context may already be invalid */
+    dispose();
+    return;
   }
-  void refreshPreferences();
-  const colorScheme = matchMedia('(prefers-color-scheme: dark)');
-  colorScheme.addEventListener('change', applyTheme);
-  void evaluate();
+  void refresh();
 }
 
 install();

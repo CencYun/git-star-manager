@@ -1,10 +1,12 @@
+export type Platform = 'github' | 'gitee';
+
 /** Page identities are pending observations, never connected platform accounts. */
 export type ProjectScope =
   | { kind: 'pending-account'; login: string }
   | { kind: 'unclaimed'; id: string };
 
 export interface Repository {
-  platform: 'github';
+  platform: Platform;
   url: string;
   owner: string;
   name: string;
@@ -27,18 +29,21 @@ export interface StarProject {
   id: string;
   scope: ProjectScope;
   repository: Repository;
-  starState: 'page-confirmed' | 'unconfirmed';
+  starState: 'page-confirmed' | 'not-starred' | 'unconfirmed';
+  starredAt: string | null;
   record: ProjectRecord;
 }
 
 export interface Preferences {
   locale: 'zh-CN' | 'en';
   theme: 'system' | 'light' | 'dark';
+  pageEnhancements: Record<Platform, boolean>;
 }
 
 export interface AppSnapshot {
   projects: StarProject[];
   preferences: Preferences;
+  syncStatus: 'not-connected';
 }
 
 /** Only confirmed page Star states cross this seam. No HTML or credentials. */
@@ -47,7 +52,8 @@ export interface PageObservation {
   stableId: string | null;
   platformDescription: string | null;
   viewerLogin: string | null;
-  starred: true;
+  starred: boolean;
+  starredAt?: string | null;
 }
 
 export interface PageContext {
@@ -57,10 +63,11 @@ export interface PageContext {
 
 export interface StarManagementApplication {
   snapshot(): Promise<AppSnapshot>;
+  preferences(): Promise<Preferences>;
   observe(
     observation: PageObservation,
     unclaimedScopeId: string,
-  ): Promise<StarProject>;
+  ): Promise<StarProject | null>;
   addProject(url: string): Promise<StarProject>;
   saveRecord(
     id: string,

@@ -22,6 +22,7 @@ interface StoredProject {
   id: string;
   scope: ProjectScope;
   starState: StarProject['starState'];
+  starredAt: string | null;
 }
 interface StoredRepository extends Repository {
   id: string;
@@ -31,7 +32,23 @@ interface StoredRecord extends ProjectRecord {
   id: string;
 }
 const projectStores = ['projects', 'repositories', 'records'];
-const defaultPreferences: Preferences = { locale: 'zh-CN', theme: 'system' };
+const defaultPreferences: Preferences = {
+  locale: 'zh-CN',
+  theme: 'system',
+  pageEnhancements: { github: true, gitee: false },
+};
+
+async function loadPreferences(tx: IDBTransaction): Promise<Preferences> {
+  const settings = await result<{ id: string; value: Preferences } | undefined>(
+    tx.objectStore('settings').get('preferences'),
+  );
+  return (
+    settings?.value ?? {
+      ...defaultPreferences,
+      pageEnhancements: { ...defaultPreferences.pageEnhancements },
+    }
+  );
+}
 
 function result<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -42,19 +59,51 @@ function result<T>(request: IDBRequest<T>): Promise<T> {
 
 function openDatabase(name: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(name, 1);
-    request.onupgradeneeded = () => {
-      for (const store of [...projectStores, 'settings']) {
-        const table = request.result.createObjectStore(store, {
-          keyPath: 'id',
-        });
-        if (store === 'repositories') {
-          table.createIndex('scope-url', ['scopeKey', 'url']);
-          table.createIndex('scope-stable-id', ['scopeKey', 'stableId'], {
-            unique: true,
-          });
+    const request = indexedDB.open(name, 2);
+    request.onupgradeneeded = (event) => {
+      const db = request.result;
+      if (event.oldVersion === 0) {
+        for (const store of [...projectStores, 'settings']) {
+          db.createObjectStore(store, { keyPath: 'id' });
         }
       }
+      const tx = request.transaction;
+      if (!tx) throw new ApplicationError('storage');
+      const repositories = tx.objectStore('repositories');
+      if (event.oldVersion === 1) {
+        repositories.deleteIndex('scope-url');
+        repositories.deleteIndex('scope-stable-id');
+        const projects = tx.objectStore('projects').openCursor();
+        projects.onsuccess = () => {
+          const cursor = projects.result;
+          if (!cursor) return;
+          const project = cursor.value as StoredProject;
+          cursor.update({ ...project, starredAt: project.starredAt ?? null });
+          cursor.continue();
+        };
+        const settings = tx.objectStore('settings');
+        const preferences = settings.get('preferences');
+        preferences.onsuccess = () => {
+          const previous = preferences.result as
+            | { id: string; value: Omit<Preferences, 'pageEnhancements'> }
+            | undefined;
+          if (previous) {
+            settings.put({
+              ...previous,
+              value: {
+                ...previous.value,
+                pageEnhancements: { ...defaultPreferences.pageEnhancements },
+              },
+            });
+          }
+        };
+      }
+      repositories.createIndex('scope-url', ['platform', 'scopeKey', 'url']);
+      repositories.createIndex(
+        'scope-stable-id',
+        ['platform', 'scopeKey', 'stableId'],
+        { unique: true },
+      );
     };
     request.onsuccess = () => {
       request.result.onversionchange = () => request.result.close();
@@ -132,11 +181,21 @@ export function createApplication(
     }
   }
 
+  function saveObservation(
+    input: PageObservation,
+    scope: ProjectScope,
+    starState: 'unconfirmed',
+  ): Promise<StarProject>;
+  function saveObservation(
+    input: PageObservation,
+    scope: ProjectScope,
+    starState: StarProject['starState'],
+  ): Promise<StarProject | null>;
   async function saveObservation(
     input: PageObservation,
     scope: ProjectScope,
     starState: StarProject['starState'],
-  ): Promise<StarProject> {
+  ): Promise<StarProject | null> {
     const normalized = normalizeRepositoryUrl(input.url);
     return transaction(projectStores, 'readwrite', async (tx) => {
       const scopeKey = scopeIdentity(scope);
@@ -145,10 +204,14 @@ export function createApplication(
         input.stableId === null
           ? undefined
           : result<StoredRepository[]>(
-              table.index('scope-stable-id').getAll([scopeKey, input.stableId]),
+              table
+                .index('scope-stable-id')
+                .getAll([normalized.platform, scopeKey, input.stableId]),
             ),
         result<StoredRepository[]>(
-          table.index('scope-url').getAll([scopeKey, normalized.url]),
+          table
+            .index('scope-url')
+            .getAll([normalized.platform, scopeKey, normalized.url]),
         ),
       ]);
       const compatible = urlMatches.filter(
@@ -164,24 +227,31 @@ export function createApplication(
       if (stableRepository && urlMatch && stableRepository.id !== urlMatch.id)
         throw new ApplicationError('conflict');
       const previous = stableRepository ?? urlMatch;
+      if (!previous && starState === 'not-starred') return null;
       const id = previous?.id ?? crypto.randomUUID();
       const existing = previous
         ? await result<StoredProject | undefined>(
             tx.objectStore('projects').get(id),
           )
         : undefined;
+      if (starState === 'not-starred') {
+        if (!existing) return null;
+        tx.objectStore('projects').put({ ...existing, starState });
+        return loadProject(tx, id);
+      }
       const project: StoredProject = {
         id,
         scope,
-        starState:
-          existing?.starState === 'page-confirmed'
-            ? 'page-confirmed'
-            : starState,
+        starState,
+        starredAt:
+          input.starredAt ??
+          (existing?.starState === 'not-starred'
+            ? null
+            : (existing?.starredAt ?? null)),
       };
       const repository: StoredRepository = {
         id,
         scopeKey,
-        platform: 'github',
         ...normalized,
         stableId: input.stableId ?? previous?.stableId ?? null,
         platformDescription:
@@ -235,18 +305,15 @@ export function createApplication(
         [...projectStores, 'settings'],
         'readonly',
         async (tx) => {
-          const [projects, repositories, records, settings] = await Promise.all(
-            [
+          const [projects, repositories, records, preferences] =
+            await Promise.all([
               result<StoredProject[]>(tx.objectStore('projects').getAll()),
               result<StoredRepository[]>(
                 tx.objectStore('repositories').getAll(),
               ),
               result<StoredRecord[]>(tx.objectStore('records').getAll()),
-              result<{ id: string; value: Preferences } | undefined>(
-                tx.objectStore('settings').get('preferences'),
-              ),
-            ],
-          );
+              loadPreferences(tx),
+            ]);
           const repositoryById = new Map(
             repositories.map((repository) => [repository.id, repository]),
           );
@@ -267,13 +334,18 @@ export function createApplication(
           );
           return {
             projects: items,
-            preferences: settings?.value ?? { ...defaultPreferences },
+            preferences,
+            syncStatus: 'not-connected',
           };
         },
       );
     },
+    preferences() {
+      return transaction(['settings'], 'readonly', loadPreferences);
+    },
     async observe(input: PageObservation, unclaimedScopeId: string) {
       const observation = validated(observationSchema, input);
+      const { platform } = normalizeRepositoryUrl(observation.url);
       if (!unclaimedScopeId || unclaimedScopeId.length > 256)
         throw new ApplicationError('invalid');
       const scope: ProjectScope =
@@ -281,9 +353,16 @@ export function createApplication(
           ? { kind: 'unclaimed', id: unclaimedScopeId }
           : {
               kind: 'pending-account',
-              login: observation.viewerLogin.toLowerCase(),
+              login:
+                platform === 'github'
+                  ? observation.viewerLogin.toLowerCase()
+                  : observation.viewerLogin,
             };
-      return saveObservation(observation, scope, 'page-confirmed');
+      return saveObservation(
+        observation,
+        scope,
+        observation.starred ? 'page-confirmed' : 'not-starred',
+      );
     },
     async addProject(url: string) {
       return saveObservation(

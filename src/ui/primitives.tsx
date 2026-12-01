@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { useState, type ButtonHTMLAttributes, type ReactNode } from 'react';
 import type { Preferences } from '../application/types';
+import { normalizeRepositoryUrl } from '../application/validation';
 import { applicationClient } from '../runtime/client';
 import { errorKey, type TranslationKey } from './i18n';
 import { useUI } from './provider';
@@ -167,22 +168,16 @@ export function RepositoryLink({
   children: string;
 }) {
   const { t } = useUI();
-  // Repository identities come from the application; still refuse non-GitHub links at the rendering seam.
-  let safe = false;
+  let safeUrl: string | null = null;
   try {
-    const parsed = new URL(url);
-    safe =
-      parsed.protocol === 'https:' &&
-      parsed.hostname === 'github.com' &&
-      !parsed.username &&
-      !parsed.password;
+    safeUrl = normalizeRepositoryUrl(url).url;
   } catch {
     /* Render text only for an invalid stored identity. */
   }
-  return safe ? (
+  return safeUrl ? (
     <a
       className="sm-repository-link"
-      href={url}
+      href={safeUrl}
       target="_blank"
       rel="noopener noreferrer"
       aria-label={`${children} — ${t.openRepository}`}

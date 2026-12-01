@@ -20,4 +20,4 @@ tokens 只包含 CSS 变量及浅/深主题，不包含 Tailwind preflight 或�
 
 保存、清除、加载、失败、冲突和未保存状态必须可观察。清除操作说明仅影响个人内容并要求确认。表单切换项目先处理未保存草稿；并发 revision 冲突保留草稿并提示刷新。工具栏原生关闭不可拦截，未保存提示必须明确，不能声称草稿已持久化。
 
-外部仓库链接使用明确的 HTTPS GitHub 地址，打开新标签页时加 noopener/noreferrer。网页入口不能用宿主页面 CSS 或改变宿主主题；仅自己的 Shadow DOM 和扩展 iframe 使用本项目 tokens。
+外部仓库链接使用明确的 HTTPS GitHub/Gitee 地址，打开新标签页时加 noopener/noreferrer。网页入口不能用宿主页面 CSS 或改变宿主主题；仅自己的 Shadow DOM 和扩展 iframe 使用本项目 tokens。

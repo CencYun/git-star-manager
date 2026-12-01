@@ -169,7 +169,7 @@ test('saved local content and preferences survive a full browser restart', async
     await first.getByLabel(/语言|Language/).selectOption('en');
     await first.getByLabel('Appearance').selectOption('dark');
     await first
-      .getByLabel('GitHub repository URL', { exact: true })
+      .getByLabel('GitHub or Gitee repository URL', { exact: true })
       .fill('https://github.com/local/restart');
     await first.getByRole('button', { name: 'Add URL', exact: true }).click();
     await first
@@ -212,7 +212,7 @@ test('two editors preserve a stale draft and require explicit comparison before 
   await first.goto(managerUrl);
   await first.getByLabel(/语言|Language/).selectOption('en');
   await first
-    .getByLabel('GitHub repository URL', { exact: true })
+    .getByLabel('GitHub or Gitee repository URL', { exact: true })
     .fill('https://github.com/local/concurrent');
   await first.getByRole('button', { name: 'Add URL', exact: true }).click();
   await first

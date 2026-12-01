@@ -5,8 +5,9 @@
   "default_locale": "en",
   "version": "0.1.0",
   "minimum_chrome_version": "120",
-  "permissions": ["storage", "activeTab"],
+  "permissions": ["storage", "activeTab", "scripting"],
   "host_permissions": ["https://github.com/*"],
+  "optional_host_permissions": ["https://gitee.com/*"],
   "background": {
     "service_worker": "service-worker.js",
     "type": "module"
@@ -26,7 +27,7 @@
   "web_accessible_resources": [
     {
       "resources": ["editor.html", "assets/*"],
-      "matches": ["https://github.com/*"]
+      "matches": ["https://github.com/*", "https://gitee.com/*"]
     }
   ],
   "content_security_policy": {

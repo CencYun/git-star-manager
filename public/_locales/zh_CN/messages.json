@@ -3,6 +3,6 @@
     "message": "Star 管理器"
   },
   "extensionDescription": {
-    "message": "为 GitHub Star 项目保存本地备注、说明和标签，无需授权，无遥测。"
+    "message": "为 GitHub 和 Gitee Star 项目保存本地备注、说明和标签，无需 API 授权，无遥测。"
   }
 }

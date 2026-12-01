@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- 支持 Gitee 仓库页和双平台 Star 列表逐项备注，保持平台及待认领身份隔离，取消 Star 保留个人记录。
+- 工具栏新增最近修改、时间明确的最近 Star 和未连接账号状态；管理页可按平台关闭网页增强，Gitee 权限仅在启用时申请。
+
 ## 0.1.0
 
 - 建立 React 19 / TypeScript / Tailwind v4 / Vite 的 Manifest V3 扩展、静态检查和构建流水线。

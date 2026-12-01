@@ -1,6 +1,8 @@
+import type { PageObservation, Platform } from '../application/types';
+
 export type GithubPageState =
   | {
-      kind: 'starred';
+      kind: 'starred' | 'not-starred';
       url: string;
       owner: string;
       name: string;
@@ -8,7 +10,6 @@ export type GithubPageState =
       platformDescription: string | null;
       viewerLogin: string | null;
     }
-  | { kind: 'not-starred' }
   | { kind: 'unrecognized' }
   | { kind: 'unsupported' };
 
@@ -74,23 +75,32 @@ function visible(element: HTMLElement): boolean {
     if (current.hidden || current.getAttribute('aria-hidden') === 'true')
       return false;
     const style = current.ownerDocument.defaultView?.getComputedStyle(current);
-    if (style && (style.display === 'none' || style.visibility === 'hidden'))
+    if (
+      style &&
+      (style.display === 'none' ||
+        style.visibility === 'hidden' ||
+        style.visibility === 'collapse' ||
+        style.opacity === '0')
+    )
       return false;
   }
   return true;
 }
 
 function starState(
-  document: Document,
+  document: Document | HTMLElement,
   parts: [string, string],
+  list = false,
 ): 'starred' | 'not-starred' | 'unknown' {
   let starred = false;
   let notStarred = false;
   const repositoryLabel = `${parts[0]}/${parts[1]}`.toLowerCase();
   for (const button of document.querySelectorAll<HTMLButtonElement>(
-    '[data-testid="repo-header-actions"] button[data-testid="star-button"]',
+    list
+      ? 'button[data-testid="star-button"]'
+      : '[data-testid="repo-header-actions"] button[data-testid="star-button"]',
   )) {
-    if (button.disabled || !visible(button)) continue;
+    if (!enabled(button)) continue;
     const label = button.getAttribute('aria-label')?.trim().toLowerCase();
     starred ||= label === `unstar ${repositoryLabel}`;
     notStarred ||= label === `star ${repositoryLabel}`;
@@ -100,7 +110,7 @@ function starState(
   )) {
     let action: URL;
     try {
-      action = new URL(form.action, document.location.href);
+      action = new URL(form.getAttribute('action') ?? '', 'https://github.com');
     } catch {
       continue;
     }
@@ -118,7 +128,7 @@ function starState(
     const button = form.querySelector<HTMLElement>(
       'button, input[type="submit"]',
     );
-    if (!button || !visible(button)) continue;
+    if (!button || !enabled(button)) continue;
     const label =
       `${button.getAttribute('aria-label') ?? ''} ${button.textContent ?? ''} ${(button as HTMLInputElement).value ?? ''}`
         .trim()
@@ -181,14 +191,13 @@ export function inspectGithubPage(
   const stableId = idMeta && /^[1-9]\d{0,29}$/.test(idMeta) ? idMeta : null;
   const status = starState(document, parts);
   if (status === 'unknown') return { kind: 'unrecognized' };
-  if (status === 'not-starred') return { kind: 'not-starred' };
 
   const loginContent =
     document
       .querySelector<HTMLMetaElement>('meta[name="user-login"]')
       ?.content.trim() ?? '';
   return {
-    kind: 'starred',
+    kind: status,
     url: `https://github.com/${parts[0]}/${parts[1]}`,
     owner: parts[0],
     name: parts[1],
@@ -198,15 +207,295 @@ export function inspectGithubPage(
   };
 }
 
-export function isGithubRepositoryPath(href: string): boolean {
+export function platformForPage(href: string): Platform | null {
   try {
     const url = new URL(href);
-    return (
-      url.protocol === 'https:' &&
-      url.hostname === 'github.com' &&
-      pathParts(url) !== null
-    );
+    if (url.protocol !== 'https:' || url.port || url.username || url.password)
+      return null;
+    if (url.hostname === 'github.com') return 'github';
+    if (url.hostname === 'gitee.com') return 'gitee';
   } catch {
-    return false;
+    // Untrusted page URLs are not platform identities.
   }
+  return null;
+}
+
+const GITEE_LOGIN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/;
+
+/** Only real Star-list routes, not arbitrary profile tabs or collection paths. */
+export function isStarListUrl(href: string): boolean {
+  const platform = platformForPage(href);
+  if (!platform) return false;
+  const url = new URL(href);
+  const parts = url.pathname.replace(/\/$/, '').split('/').slice(1);
+  if (platform === 'gitee')
+    return (
+      parts.length === 2 &&
+      GITEE_LOGIN.test(parts[0] ?? '') &&
+      // Gitee's actual pagination links use stared_projects.
+      (parts[1] === 'starred' || parts[1] === 'stared_projects')
+    );
+  return (
+    (parts.length === 2 &&
+      parts[0] === 'stars' &&
+      LOGIN.test(parts[1] ?? '')) ||
+    (parts.length === 1 &&
+      LOGIN.test(parts[0] ?? '') &&
+      url.searchParams.getAll('tab').length === 1 &&
+      url.searchParams.get('tab') === 'stars')
+  );
+}
+
+export function isGithubRepositoryPath(href: string): boolean {
+  return (
+    platformForPage(href) === 'github' &&
+    !isStarListUrl(href) &&
+    pathParts(new URL(href)) !== null
+  );
+}
+
+function enabled(element: HTMLElement): boolean {
+  return (
+    visible(element) &&
+    !element.closest(
+      '[disabled], [aria-disabled="true"], [aria-busy="true"], .loading, .disabled',
+    )
+  );
+}
+
+export interface PageEntry {
+  /** Null means the repository's floating entry, otherwise a native list row. */
+  target: HTMLElement | null;
+  observation: PageObservation;
+}
+
+export interface PlatformPage {
+  kind: 'repository' | 'list' | 'unrecognized' | 'unsupported';
+  entries: PageEntry[];
+}
+
+function repositoryUrl(value: string, platform: Platform): URL | null {
+  try {
+    const url = new URL(value, `https://${platform}.com`);
+    if (platformForPage(url.href) !== platform || url.search || url.hash)
+      return null;
+    const parts = url.pathname.split('/').filter(Boolean);
+    const login = platform === 'github' ? LOGIN : GITEE_LOGIN;
+    if (
+      parts.length !== 2 ||
+      !login.test(parts[0] ?? '') ||
+      !REPOSITORY_NAME.test(parts[1] ?? '') ||
+      parts[1] === '.' ||
+      parts[1] === '..' ||
+      /\/\//.test(url.pathname)
+    )
+      return null;
+    url.pathname = `/${parts[0]}/${parts[1]}`;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function viewerLogin(document: Document, platform: Platform): string | null {
+  // Gitee's observed current-user identity is inline gon JS, not a safe DOM marker.
+  if (platform === 'gitee') return null;
+  const login = document
+    .querySelector<HTMLMetaElement>('meta[name="user-login"]')
+    ?.content.trim();
+  return login && LOGIN.test(login) ? login : null;
+}
+
+function giteeStarState(
+  root: ParentNode,
+  url: URL,
+  list: boolean,
+): 'starred' | 'not-starred' | 'unknown' {
+  const states = new Set<boolean>();
+  for (const container of root.querySelectorAll<HTMLElement>(
+    list ? '.star-button' : '.star-container',
+  )) {
+    if (!enabled(container)) continue;
+    const controls = [
+      ...container.querySelectorAll<HTMLAnchorElement>(
+        list
+          ? 'a.ui.button[data-remote="true"]'
+          : 'a.ui.button.star[data-remote="true"]',
+      ),
+    ].filter(enabled);
+    if (controls.length !== 1) continue;
+    const control = controls[0];
+    if (!control) continue;
+    let action: URL;
+    try {
+      action = new URL(control.getAttribute('href') ?? '', url.origin);
+    } catch {
+      continue;
+    }
+    if (
+      action.origin !== url.origin ||
+      action.pathname !== `${url.pathname}/star` ||
+      action.search ||
+      action.hash
+    )
+      continue;
+    if (!list) {
+      const count = container.querySelector<HTMLAnchorElement>(
+        'a.action-social-count',
+      );
+      if (!count) continue;
+      try {
+        if (
+          new URL(count.getAttribute('href') ?? '', url.origin).href !==
+          `${url.href}/stargazers`
+        )
+          continue;
+      } catch {
+        continue;
+      }
+    }
+    // Native Gitee code changes these classes only after successful Star responses.
+    states.add(container.classList.contains(list ? 'star' : 'stared'));
+  }
+  return states.size !== 1
+    ? 'unknown'
+    : states.has(true)
+      ? 'starred'
+      : 'not-starred';
+}
+
+function giteeRepository(document: Document, url: URL): PageEntry | null {
+  const identityNodes = document.querySelectorAll<
+    HTMLLinkElement | HTMLMetaElement
+  >('link[rel="canonical"], meta[property="og:url"]');
+  if (!identityNodes.length) return null;
+  for (const node of identityNodes) {
+    const identity = repositoryUrl(
+      node.getAttribute('href') ?? node.getAttribute('content') ?? '',
+      'gitee',
+    );
+    if (!identity || identity.href !== url.href) return null;
+  }
+  const status = giteeStarState(document, url, false);
+  if (status === 'unknown') return null;
+  return {
+    target: null,
+    observation: {
+      url: url.href,
+      stableId: null,
+      platformDescription: readDescription(document),
+      viewerLogin: null,
+      starred: status === 'starred',
+      starredAt: null,
+    },
+  };
+}
+
+/** A list owner's identity never establishes the current viewer or their Star state. */
+export function inspectPlatformPage(
+  document: Document,
+  href: string,
+): PlatformPage {
+  const platform = platformForPage(href);
+  if (!platform) return { kind: 'unsupported', entries: [] };
+  const pageUrl = new URL(href);
+  pageUrl.search = '';
+  pageUrl.hash = '';
+  const url = repositoryUrl(pageUrl.href, platform);
+  const giteeEntry =
+    platform === 'gitee' && url ? giteeRepository(document, url) : null;
+  if (giteeEntry) return { kind: 'repository', entries: [giteeEntry] };
+  if (isStarListUrl(href)) {
+    const entries: PageEntry[] = [];
+    const rowSelector =
+      platform === 'gitee'
+        ? '.git-user-projects-ulist .star-watch-container.list-warpper'
+        : '.col-12, .Box-row, li, [data-testid="repository-list-item"]';
+    const rows = document.querySelectorAll<HTMLElement>(rowSelector);
+    for (const row of rows) {
+      if (!visible(row)) continue;
+      const links = row.querySelectorAll<HTMLAnchorElement>(
+        platform === 'gitee'
+          ? '.pro-name a.repository[href]'
+          : 'h3 a[href], h2 a[href]',
+      );
+      const urls = new Map<string, URL>();
+      for (const link of links) {
+        if (link.closest(rowSelector) !== row) continue;
+        const url = repositoryUrl(link.getAttribute('href') ?? '', platform);
+        if (url)
+          urls.set(
+            platform === 'github' ? url.href.toLowerCase() : url.href,
+            url,
+          );
+      }
+      if (urls.size !== 1) continue;
+      const url = [...urls.values()][0];
+      if (!url) continue;
+      const parts = url.pathname.slice(1).split('/') as [string, string];
+      const status =
+        platform === 'github'
+          ? starState(row, parts, true)
+          : giteeStarState(row, url, true);
+      if (status === 'unknown') continue;
+      entries.push({
+        target: row,
+        observation: {
+          url: url.href,
+          stableId: null,
+          platformDescription:
+            row
+              .querySelector('.description, [itemprop="description"]')
+              ?.textContent?.trim()
+              .slice(0, 4000) || null,
+          viewerLogin: viewerLogin(document, platform),
+          starred: status === 'starred',
+          // Repository Updated time is not the viewer's Star time.
+          starredAt: null,
+        },
+      });
+    }
+    const states = new Map<string, boolean | null>();
+    for (const entry of entries) {
+      const key =
+        platform === 'github'
+          ? entry.observation.url.toLowerCase()
+          : entry.observation.url;
+      if (states.has(key) && states.get(key) !== entry.observation.starred)
+        states.set(key, null);
+      else if (!states.has(key)) states.set(key, entry.observation.starred);
+    }
+    return {
+      kind: 'list',
+      entries: entries.filter(
+        (entry) =>
+          states.get(
+            platform === 'github'
+              ? entry.observation.url.toLowerCase()
+              : entry.observation.url,
+          ) !== null,
+      ),
+    };
+  }
+  if (!url) return { kind: 'unrecognized', entries: [] };
+  if (platform === 'gitee') return { kind: 'unrecognized', entries: [] };
+  const page = inspectGithubPage(document, href);
+  if (page.kind !== 'starred' && page.kind !== 'not-starred')
+    return { kind: 'unrecognized', entries: [] };
+  return {
+    kind: 'repository',
+    entries: [
+      {
+        target: null,
+        observation: {
+          url: page.url,
+          stableId: page.stableId,
+          platformDescription: page.platformDescription,
+          viewerLogin: page.viewerLogin,
+          starred: page.kind === 'starred',
+          starredAt: null,
+        },
+      },
+    ],
+  };
 }

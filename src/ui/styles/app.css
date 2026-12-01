@@ -280,6 +280,26 @@
   .sm-manager-main > .sm-notice {
     margin-bottom: 1rem;
   }
+  .sm-page-enhancements {
+    padding: 1.15rem;
+    margin-bottom: 1.5rem;
+    border: 1px solid var(--sm-border);
+    border-radius: var(--sm-radius);
+    background: var(--sm-surface);
+  }
+  .sm-page-enhancements h2 {
+    font-size: var(--sm-text-base);
+  }
+  .sm-page-enhancements > .sm-help,
+  .sm-page-enhancements > .sm-button-row,
+  .sm-page-enhancements > .sm-notice {
+    margin-top: 0.75rem;
+  }
+  .sm-page-enhancement {
+    @apply flex flex-wrap items-center gap-3;
+    padding: 0.5rem;
+    font-size: var(--sm-text-sm);
+  }
   .sm-workspace {
     display: grid;
     grid-template-columns: minmax(260px, 310px) minmax(0, 1fr);
@@ -663,6 +683,27 @@
   }
   .sm-popup-hint {
     margin-top: 0.75rem;
+  }
+  .sm-popup-status,
+  .sm-current-repository {
+    margin-bottom: 1rem;
+  }
+  .sm-recent-projects {
+    border-top: 1px solid var(--sm-border);
+    margin-top: 1rem;
+    padding-top: 1rem;
+  }
+  .sm-recent-projects h2 {
+    font-size: var(--sm-text-sm);
+    margin-bottom: 0.5rem;
+  }
+  .sm-recent-projects .sm-project-list {
+    padding: 0;
+    max-height: none;
+  }
+  .sm-recent-projects .sm-project-choice {
+    padding: 0.65rem;
+    gap: 0.25rem;
   }
   .sm-compact .sm-footer {
     padding: 0.75rem 1rem 1rem;

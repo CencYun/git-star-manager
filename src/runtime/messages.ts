@@ -7,12 +7,14 @@ import type {
 
 export const CHANNEL = 'star-manager';
 export const PAGE_CONTEXT = 'star-manager:page-context';
+export const PAGE_ACCESS = 'star-manager:page-access';
 export const CHANGED = 'star-manager:changed';
 
 export type AppRequest =
   | { type: 'snapshot' }
   | { type: 'observe'; observation: PageObservation }
   | { type: 'page-preferences' }
+  | { type: 'page-access' }
   | { type: 'open-manager' }
   | { type: 'add-project'; url: string }
   | {
@@ -30,8 +32,9 @@ export type RpcResult<T> =
 
 export interface ResponseValues {
   snapshot: AppSnapshot;
-  observe: { projectId: string };
+  observe: { projectId: string | null };
   'page-preferences': Preferences;
+  'page-access': { enabled: boolean };
   'open-manager': null;
   'add-project': { projectId: string };
   'save-record': null;

@@ -3,6 +3,6 @@
     "message": "Star Manager"
   },
   "extensionDescription": {
-    "message": "Local-first notes, explanations and tags for GitHub starred repositories. No account or telemetry."
+    "message": "Local-first notes, explanations and tags for GitHub and Gitee starred repositories. No account or telemetry."
   }
 }

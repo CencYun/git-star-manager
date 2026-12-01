@@ -65,13 +65,35 @@ export const applicationClient: ApplicationClient = {
     else await (await local()).setPreferences(preferences);
     await refresh();
   },
+  async setPageEnhancement(platform, enabled) {
+    // Keep the permission request in the original click's user gesture, before any await.
+    const permission =
+      extension && enabled
+        ? chrome.permissions.request({ origins: [`https://${platform}.com/*`] })
+        : Promise.resolve(true);
+    if (!(await permission)) return false;
+    await refresh();
+    if (!snapshot) throw new Error('storage');
+    await this.setPreferences({
+      ...snapshot.preferences,
+      pageEnhancements: {
+        ...snapshot.preferences.pageEnhancements,
+        [platform]: enabled,
+      },
+    });
+    return true;
+  },
   async getCurrentProject(): Promise<PageContext> {
     if (!extension) return { projectId: null, reason: 'unsupported' };
     const [tab] = await chrome.tabs.query({
       active: true,
       currentWindow: true,
     });
-    if (tab?.id === undefined || !tab.url?.startsWith('https://github.com/'))
+    if (
+      tab?.id === undefined ||
+      !tab.url ||
+      !/^https:\/\/(?:github|gitee)\.com\//.test(tab.url)
+    )
       return { projectId: null, reason: 'unsupported' };
     try {
       const context = (await chrome.tabs.sendMessage(tab.id, {

@@ -22,8 +22,12 @@ type Draft = { note: string; explanation: string; tags: string };
 
 export const ProjectEditor = forwardRef<
   EditorHandle,
-  { project: StarProject; compact?: boolean }
->(function ProjectEditor({ project, compact = false }, ref) {
+  {
+    project: StarProject;
+    compact?: boolean;
+    parentOrigin?: 'https://github.com' | 'https://gitee.com';
+  }
+>(function ProjectEditor({ project, compact = false, parentOrigin }, ref) {
   const { t, preferences } = useUI();
   const { confirm, confirmation } = useConfirmation();
   const id = useId();
@@ -74,23 +78,23 @@ export const ProjectEditor = forwardRef<
   }, [dirty, busy]);
 
   useEffect(() => {
-    if (window.parent !== window)
+    if (parentOrigin && window.parent !== window)
       window.parent.postMessage(
         {
           channel: 'star-manager:editor',
           type: 'dirty',
           dirty: dirty || !!busy,
         },
-        'https://github.com',
+        parentOrigin,
       );
     return () => {
-      if (window.parent !== window)
+      if (parentOrigin && window.parent !== window)
         window.parent.postMessage(
           { channel: 'star-manager:editor', type: 'dirty', dirty: false },
-          'https://github.com',
+          parentOrigin,
         );
     };
-  }, [dirty, busy]);
+  }, [dirty, busy, parentOrigin]);
 
   useImperativeHandle(
     ref,
@@ -163,20 +167,22 @@ export const ProjectEditor = forwardRef<
       aria-labelledby={`${id}-title`}
     >
       <section className="sm-project-identity">
-        <div className="sm-eyebrow">GITHUB</div>
         <h2 id={`${id}-title`}>
           <RepositoryLink
             url={project.repository.url}
           >{`${project.repository.owner}/${project.repository.name}`}</RepositoryLink>
         </h2>
         <div className="sm-badges">
+          <span className="sm-badge">{t[project.repository.platform]}</span>
           <span className="sm-badge">{scope}</span>
           <span className="sm-badge">{t.apiPending}</span>
         </div>
         <p className="sm-status-line">
           {project.starState === 'page-confirmed'
             ? t.pageConfirmed
-            : t.unverified}
+            : project.starState === 'not-starred'
+              ? t.starCancelled
+              : t.unverified}
         </p>
         <p className="sm-help">
           {project.scope.kind === 'pending-account'

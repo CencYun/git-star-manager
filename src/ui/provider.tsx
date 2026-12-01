@@ -14,7 +14,11 @@ import { errorKey, messages, type TranslationKey } from './i18n';
 const subscribe = (listener: () => void) =>
   applicationClient.subscribe(listener);
 const getSnapshot = () => applicationClient.getSnapshot();
-const defaultPreferences: Preferences = { locale: 'zh-CN', theme: 'system' };
+const defaultPreferences: Preferences = {
+  locale: 'zh-CN',
+  theme: 'system',
+  pageEnhancements: { github: true, gitee: false },
+};
 
 type UIContextValue = {
   snapshot: AppSnapshot | null;

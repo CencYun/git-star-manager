@@ -3,10 +3,11 @@ import {
   useCallback,
   useEffect,
   useRef,
+  useMemo,
   useState,
   type FormEvent,
 } from 'react';
-import type { PageContext } from '../application/types';
+import type { PageContext, Platform, StarProject } from '../application/types';
 import { applicationClient } from '../runtime/client';
 import { errorKey, type TranslationKey } from './i18n';
 import { Button, Header, Loading, Notice, PrivacyFooter } from './primitives';
@@ -60,6 +61,118 @@ function AddProject({ onAdd }: { onAdd: (id: string) => void }) {
         </Button>
       </form>
       {error && <Notice danger>{t[error]}</Notice>}
+    </section>
+  );
+}
+
+function PageEnhancementControls() {
+  const { preferences, t } = useUI();
+  const [busy, setBusy] = useState<Platform | null>(null);
+  const [error, setError] = useState<TranslationKey | null>(null);
+
+  async function change(platform: Platform, enabled: boolean) {
+    setBusy(platform);
+    setError(null);
+    try {
+      if (!(await applicationClient.setPageEnhancement(platform, enabled)))
+        setError('pagePermissionDenied');
+    } catch (cause) {
+      setError(errorKey(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
+    <section
+      className="sm-page-enhancements"
+      aria-labelledby="page-enhancements-title"
+    >
+      <h2 id="page-enhancements-title">{t.pageEnhancements}</h2>
+      <p className="sm-help">{t.pageEnhancementsHelp}</p>
+      <div className="sm-button-row">
+        {(['github', 'gitee'] as const).map((platform) => {
+          const enabled = preferences.pageEnhancements[platform];
+          const action = enabled ? t.disablePageNotes : t.enablePageNotes;
+          return (
+            <div className="sm-page-enhancement" key={platform}>
+              <span>
+                {t[platform]} ·{' '}
+                {enabled ? t.pageNotesEnabled : t.pageNotesDisabled}
+              </span>
+              <Button
+                disabled={busy !== null}
+                aria-label={`${t[platform]} — ${action}`}
+                onClick={() => void change(platform, !enabled)}
+              >
+                {busy === platform ? t.changingPageNotes : action}
+              </Button>
+            </div>
+          );
+        })}
+      </div>
+      {error && <Notice danger>{t[error]}</Notice>}
+    </section>
+  );
+}
+
+function RecentProjects({
+  title,
+  projects,
+  empty,
+  selectedId,
+  starred = false,
+  onSelect,
+}: {
+  title: string;
+  projects: StarProject[];
+  empty: string;
+  selectedId: string | undefined | null;
+  starred?: boolean;
+  onSelect: (id: string) => void;
+}) {
+  const { t, preferences } = useUI();
+  return (
+    <section className="sm-recent-projects" aria-label={title}>
+      <h2>{title}</h2>
+      {projects.length ? (
+        <ul className="sm-project-list">
+          {projects.map((item) => {
+            const timestamp = starred ? item.starredAt : item.record.updatedAt;
+            return (
+              <li key={item.id}>
+                <button
+                  className={`sm-project-choice ${selectedId === item.id ? 'is-selected' : ''}`}
+                  aria-current={selectedId === item.id ? 'true' : undefined}
+                  onClick={() => onSelect(item.id)}
+                >
+                  <span className="sm-project-choice-name">
+                    {item.repository.owner}/{item.repository.name}
+                  </span>
+                  <span className="sm-project-choice-scope">
+                    <span className="sm-badge">
+                      {t[item.repository.platform]}
+                    </span>{' '}
+                    {item.scope.kind === 'pending-account'
+                      ? `${t.pendingAccount} · ${item.scope.login}`
+                      : t.unclaimed}
+                  </span>
+                  {timestamp && !Number.isNaN(Date.parse(timestamp)) && (
+                    <time className="sm-help" dateTime={timestamp}>
+                      {new Intl.DateTimeFormat(preferences.locale, {
+                        dateStyle: 'medium',
+                        timeStyle: 'short',
+                      }).format(new Date(timestamp))}
+                    </time>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      ) : (
+        <p className="sm-help">{empty}</p>
+      )}
     </section>
   );
 }
@@ -122,6 +235,7 @@ export function Manager() {
             {t.refresh}
           </Button>
         </div>
+        {snapshot && <PageEnhancementControls />}
         {error && (
           <Notice danger>
             {t[error]}
@@ -161,6 +275,9 @@ export function Manager() {
                           {item.repository.owner}/{item.repository.name}
                         </span>
                         <span className="sm-project-choice-scope">
+                          <span className="sm-badge">
+                            {t[item.repository.platform]}
+                          </span>{' '}
                           {item.scope.kind === 'pending-account'
                             ? `${t.pendingAccount} · ${item.scope.login}`
                             : t.unclaimed}
@@ -168,9 +285,11 @@ export function Manager() {
                         <span className="sm-project-choice-preview">
                           {item.record.note ||
                             item.record.explanation ||
-                            (item.starState === 'unconfirmed'
-                              ? t.unverified
-                              : t.apiPending)}
+                            (item.starState === 'not-starred'
+                              ? t.starCancelled
+                              : item.starState === 'unconfirmed'
+                                ? t.unverified
+                                : t.apiPending)}
                         </span>
                         {item.record.tags.length > 0 && (
                           <span className="sm-list-tags">
@@ -233,14 +352,56 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
   const [contextError, setContextError] = useState<TranslationKey | null>(null);
   const [contextLoading, setContextLoading] = useState(mode === 'popup');
   const [opening, setOpening] = useState(false);
+  const [recentSelection, setRecentSelection] = useState<string | null>(null);
   const editor = useRef<EditorHandle>(null);
-  const requestedId = new URLSearchParams(window.location.search).get(
-    'project',
-  );
-  const projectId = mode === 'editor' ? requestedId : context?.projectId;
+  const query = new URLSearchParams(window.location.search);
+  const requestedId = query.get('project');
+  const requestedOrigin = query.get('parentOrigin');
+  const parentOrigin =
+    mode === 'editor' &&
+    (requestedOrigin === 'https://github.com' ||
+      requestedOrigin === 'https://gitee.com')
+      ? requestedOrigin
+      : undefined;
+  const projectId =
+    mode === 'editor' ? requestedId : (recentSelection ?? context?.projectId);
   const project = snapshot?.projects.find((item) => item.id === projectId);
+  const recentModified = useMemo(
+    () =>
+      (snapshot?.projects ?? [])
+        .filter((item) => item.record.revision > 0)
+        .sort(
+          (a, b) =>
+            Date.parse(b.record.updatedAt) - Date.parse(a.record.updatedAt),
+        )
+        .slice(0, 5),
+    [snapshot],
+  );
+  const recentStarred = useMemo(
+    () =>
+      (snapshot?.projects ?? [])
+        .filter(
+          (item) =>
+            item.starState === 'page-confirmed' &&
+            item.starredAt !== null &&
+            !Number.isNaN(Date.parse(item.starredAt)),
+        )
+        .sort(
+          (a, b) =>
+            Date.parse(b.starredAt ?? '') - Date.parse(a.starredAt ?? ''),
+        )
+        .slice(0, 5),
+    [snapshot],
+  );
+
+  async function selectRecent(id: string | null) {
+    if (id === recentSelection) return;
+    if (editor.current && !(await editor.current.canLeave())) return;
+    setRecentSelection(id);
+  }
 
   const loadCurrent = useCallback(async () => {
+    if (editor.current && !(await editor.current.canLeave())) return;
     setContextLoading(true);
     setContextError(null);
     try {
@@ -259,18 +420,18 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
 
   const closeEditor = useCallback(async () => {
     if (editor.current && !(await editor.current.canLeave())) return;
-    if (window.parent !== window)
+    if (parentOrigin && window.parent !== window)
       window.parent.postMessage(
         { channel: 'star-manager:editor', type: 'close' },
-        'https://github.com',
+        parentOrigin,
       );
-  }, []);
+  }, [parentOrigin]);
   useEffect(() => {
-    if (mode !== 'editor') return;
+    if (mode !== 'editor' || !parentOrigin) return;
     function receive(event: MessageEvent<unknown>) {
       if (
         event.source !== window.parent ||
-        event.origin !== 'https://github.com' ||
+        event.origin !== parentOrigin ||
         typeof event.data !== 'object' ||
         event.data === null
       )
@@ -294,7 +455,7 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
       window.removeEventListener('message', receive);
       window.removeEventListener('keydown', keydown);
     };
-  }, [mode, closeEditor]);
+  }, [mode, parentOrigin, closeEditor]);
 
   async function openManager() {
     if (editor.current && !(await editor.current.canLeave())) return;
@@ -319,6 +480,26 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
           <h1>{mode === 'popup' ? t.popupTitle : t.editorTitle}</h1>
           <span className="sm-local-dot">{t.localOnly}</span>
         </div>
+        {mode === 'popup' && snapshot?.syncStatus === 'not-connected' && (
+          <p
+            className="sm-help sm-popup-status"
+            role="status"
+            aria-label={t.syncStatus}
+          >
+            {t.syncNotConnected}
+          </p>
+        )}
+        {mode === 'popup' && (
+          <Button
+            className="sm-current-repository"
+            aria-pressed={recentSelection === null}
+            disabled={contextLoading}
+            aria-busy={contextLoading}
+            onClick={() => void selectRecent(null)}
+          >
+            {t.currentRepository}
+          </Button>
+        )}
         {(error || contextError) && (
           <Notice danger>
             {t[contextError ?? error ?? 'unknownError']}
@@ -341,6 +522,7 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
             ref={editor}
             project={project}
             compact
+            parentOrigin={parentOrigin}
           />
         ) : (
           <div className="sm-compact-fallback">
@@ -367,6 +549,25 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
           {t.openManager}
           <ArrowUpRight aria-hidden="true" size={16} />
         </Button>
+        {mode === 'popup' && snapshot && (
+          <>
+            <RecentProjects
+              title={t.recentlyModified}
+              projects={recentModified}
+              empty={t.noRecentRecords}
+              selectedId={projectId}
+              onSelect={(id) => void selectRecent(id)}
+            />
+            <RecentProjects
+              title={t.recentlyStarred}
+              projects={recentStarred}
+              empty={t.noKnownStars}
+              selectedId={projectId}
+              starred
+              onSelect={(id) => void selectRecent(id)}
+            />
+          </>
+        )}
       </main>
       <PrivacyFooter />
     </div>

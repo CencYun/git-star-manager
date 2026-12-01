@@ -7,7 +7,14 @@ import {
   preferencesSchema,
   recordFieldsSchema,
 } from '../application/validation';
-import { CHANNEL, CHANGED } from '../runtime/messages';
+import type { Platform } from '../application/types';
+import { isStarListUrl, platformForPage } from '../page/adapter';
+import {
+  CHANNEL,
+  CHANGED,
+  PAGE_ACCESS,
+  PAGE_CONTEXT,
+} from '../runtime/messages';
 import type { RpcResult } from '../runtime/messages';
 
 const application = createApplication();
@@ -23,6 +30,10 @@ const messageSchema = z.discriminatedUnion('type', [
   z.strictObject({
     channel: z.literal(CHANNEL),
     type: z.literal('page-preferences'),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('page-access'),
   }),
   z.strictObject({
     channel: z.literal(CHANNEL),
@@ -60,11 +71,24 @@ function extensionPage(sender: chrome.runtime.MessageSender) {
   );
 }
 
-function githubPage(sender: chrome.runtime.MessageSender) {
+function pagePlatform(sender: chrome.runtime.MessageSender): Platform | null {
   if (!sender.url || sender.frameId !== 0 || sender.tab?.id === undefined)
-    return false;
-  const url = new URL(sender.url);
-  return url.protocol === 'https:' && url.hostname === 'github.com';
+    return null;
+  return platformForPage(sender.url);
+}
+
+const origins: Record<Platform, string> = {
+  github: 'https://github.com/*',
+  gitee: 'https://gitee.com/*',
+};
+const pageTabs = new Map<number, Platform>();
+
+async function pageEnabled(platform: Platform) {
+  const preferences = await application.preferences();
+  return (
+    preferences.pageEnhancements[platform] &&
+    (await chrome.permissions.contains({ origins: [origins[platform]] }))
+  );
 }
 
 const unclaimedScopes = new Map<number, Promise<string>>();
@@ -87,22 +111,95 @@ function unclaimedScope(tabId: number) {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   unclaimedScopes.delete(tabId);
+  pageTabs.delete(tabId);
   void chrome.storage.session.remove('unclaimed-tab:' + tabId);
 });
 
-function notifyChanges(preferencesChanged = false) {
+function notifyChanges() {
   // No receiver is normal when no extension page is open. Never send personal fields.
   void chrome.runtime.sendMessage({ type: CHANGED }).catch(() => undefined);
-  if (preferencesChanged) {
-    void chrome.tabs.query({ url: 'https://github.com/*' }).then((tabs) => {
-      for (const tab of tabs)
-        if (tab.id !== undefined)
-          void chrome.tabs
-            .sendMessage(tab.id, { type: CHANGED })
-            .catch(() => undefined);
-    });
-  }
 }
+
+let accessQueue: Promise<void> = Promise.resolve();
+function reconcilePageAccess() {
+  const next = accessQueue.then(async () => {
+    const preferences = await application.preferences();
+    const enabled = {
+      github: await pageEnabled('github'),
+      gitee: await pageEnabled('gitee'),
+    };
+    if (
+      (preferences.pageEnhancements.github && !enabled.github) ||
+      (preferences.pageEnhancements.gitee && !enabled.gitee)
+    ) {
+      await application.setPreferences({
+        ...preferences,
+        pageEnhancements: enabled,
+      });
+      notifyChanges();
+    }
+    const id = 'gitee-page-enhancement';
+    const registered = await chrome.scripting.getRegisteredContentScripts({
+      ids: [id],
+    });
+    if (enabled.gitee && !registered.length)
+      await chrome.scripting.registerContentScripts([
+        {
+          id,
+          matches: [origins.gitee],
+          js: ['content.js'],
+          runAt: 'document_idle',
+        },
+      ]);
+    else if (!enabled.gitee && registered.length)
+      await chrome.scripting.unregisterContentScripts({ ids: [id] });
+
+    const tabs = await chrome.tabs.query({});
+    const liveIds = new Set(tabs.map((tab) => tab.id));
+    const injectable = new Set<number>();
+    for (const tabId of pageTabs.keys())
+      if (!liveIds.has(tabId)) pageTabs.delete(tabId);
+    for (const tab of tabs) {
+      if (tab.id === undefined || !tab.url) continue;
+      const platform = platformForPage(tab.url);
+      if (platform) pageTabs.set(tab.id, platform);
+      else pageTabs.delete(tab.id);
+      if (platform === 'gitee') injectable.add(tab.id);
+    }
+    for (const [tabId, platform] of pageTabs) {
+      // Messages can still reach an injected script after host access was revoked.
+      await chrome.tabs
+        .sendMessage(tabId, { type: PAGE_ACCESS, enabled: enabled[platform] })
+        .catch(() => undefined);
+      await chrome.tabs
+        .sendMessage(tabId, { type: CHANGED })
+        .catch(() => undefined);
+      if (platform === 'gitee' && enabled.gitee && injectable.has(tabId)) {
+        const alive = await chrome.tabs
+          .sendMessage(tabId, { type: PAGE_CONTEXT })
+          .then(
+            () => true,
+            () => false,
+          );
+        if (!alive)
+          await chrome.scripting
+            .executeScript({ target: { tabId }, files: ['content.js'] })
+            .catch(() => console.error('Gitee page injection failed'));
+      }
+    }
+  });
+  accessQueue = next.catch(() => undefined);
+  return next;
+}
+
+function refreshPageAccess() {
+  void reconcilePageAccess().catch(() =>
+    console.error('Page access update failed'),
+  );
+}
+chrome.permissions.onAdded.addListener(refreshPageAccess);
+chrome.permissions.onRemoved.addListener(refreshPageAccess);
+refreshPageAccess();
 
 async function handle(
   raw: unknown,
@@ -113,42 +210,58 @@ async function handle(
   if (!parsed.success) throw new ApplicationError('invalid');
   const message = parsed.data;
   const trusted = extensionPage(sender);
-  const page = githubPage(sender);
+  const platform = pagePlatform(sender);
+  if (platform && sender.tab?.id !== undefined)
+    pageTabs.set(sender.tab.id, platform);
   if (
     !trusted &&
-    (!page ||
-      !['observe', 'page-preferences', 'open-manager'].includes(message.type))
+    (!platform ||
+      !['observe', 'page-preferences', 'page-access', 'open-manager'].includes(
+        message.type,
+      ))
   )
     throw new ApplicationError('forbidden');
   switch (message.type) {
     case 'snapshot':
       return application.snapshot();
+    case 'page-access':
+      return { enabled: platform !== null && (await pageEnabled(platform)) };
     case 'page-preferences':
-      return (await application.snapshot()).preferences;
+      return application.preferences();
     case 'open-manager':
       await chrome.tabs.create({ url: chrome.runtime.getURL('manager.html') });
       return null;
     case 'observe': {
       // Only the isolated top-frame page Adapter may supply platform observations.
-      if (!page || !sender.url || sender.tab?.id === undefined)
+      if (
+        !platform ||
+        !sender.url ||
+        sender.tab?.id === undefined ||
+        !(await pageEnabled(platform))
+      )
         throw new ApplicationError('forbidden');
       const senderUrl = new URL(sender.url);
-      const repositoryPath = senderUrl.pathname
-        .split('/')
-        .slice(0, 3)
-        .join('/');
-      const expected = normalizeRepositoryUrl(
-        senderUrl.origin + repositoryPath,
-      ).url;
-      if (normalizeRepositoryUrl(message.observation.url).url !== expected)
+      const repository = normalizeRepositoryUrl(message.observation.url);
+      if (repository.platform !== platform)
         throw new ApplicationError('forbidden');
+      if (!isStarListUrl(sender.url)) {
+        const repositoryPath = senderUrl.pathname
+          .split('/')
+          .slice(0, 3)
+          .join('/');
+        if (
+          repository.url !==
+          normalizeRepositoryUrl(senderUrl.origin + repositoryPath).url
+        )
+          throw new ApplicationError('forbidden');
+      }
       const scope =
         message.observation.viewerLogin === null
           ? await unclaimedScope(sender.tab.id)
           : 'unused';
       const project = await application.observe(message.observation, scope);
       notifyChanges();
-      return { projectId: project.id };
+      return { projectId: project?.id ?? null };
     }
     case 'add-project': {
       const project = await application.addProject(message.url);
@@ -171,8 +284,14 @@ async function handle(
       notifyChanges();
       return null;
     case 'set-preferences':
+      if (
+        message.preferences.pageEnhancements.gitee &&
+        !(await chrome.permissions.contains({ origins: [origins.gitee] }))
+      )
+        throw new ApplicationError('forbidden');
       await application.setPreferences(message.preferences);
-      notifyChanges(true);
+      await reconcilePageAccess();
+      notifyChanges();
       return null;
   }
 }

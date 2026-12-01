@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { Platform } from './types';
 
 export class ApplicationError extends Error {
   constructor(
@@ -17,21 +18,37 @@ export const recordFieldsSchema = z.strictObject({
 export const preferencesSchema = z.strictObject({
   locale: z.enum(['zh-CN', 'en']),
   theme: z.enum(['system', 'light', 'dark']),
+  pageEnhancements: z.strictObject({ github: z.boolean(), gitee: z.boolean() }),
 });
-export const observationSchema = z.strictObject({
-  url: z.string().max(2048),
-  stableId: z
-    .string()
-    .regex(/^[1-9]\d{0,29}$/)
-    .nullable(),
-  platformDescription: z.string().max(4000).nullable(),
-  viewerLogin: z
-    .string()
-    .trim()
-    .regex(/^[a-z\d][a-z\d-]{0,38}$/i)
-    .nullable(),
-  starred: z.literal(true),
-});
+export const observationSchema = z
+  .strictObject({
+    url: z.string().max(2048),
+    stableId: z
+      .string()
+      .regex(/^[1-9]\d{0,29}$/)
+      .nullable(),
+    platformDescription: z.string().max(4000).nullable(),
+    viewerLogin: z.string().trim().max(100).nullable(),
+    starred: z.boolean(),
+    starredAt: z.iso
+      .datetime({ offset: true })
+      .refine((value) => Number.isFinite(Date.parse(value)))
+      .nullable()
+      .optional(),
+  })
+  .refine((value) => {
+    try {
+      const { platform } = normalizeRepositoryUrl(value.url);
+      return (
+        value.viewerLogin === null ||
+        (platform === 'github' ? GITHUB_LOGIN : GITEE_LOGIN).test(
+          value.viewerLogin,
+        )
+      );
+    } catch {
+      return false;
+    }
+  });
 
 export function validated<T>(schema: z.ZodType<T>, value: unknown): T {
   const result = schema.safeParse(value);
@@ -63,6 +80,40 @@ const RESERVED_OWNERS = new Set([
   'site',
 ]);
 
+const GITHUB_LOGIN = /^[a-z\d][a-z\d-]{0,38}$/i;
+const GITEE_LOGIN = /^[a-z\d][a-z\d_.-]{0,99}$/i;
+const GITEE_RESERVED_OWNERS: Record<string, true> = {
+  about: true,
+  account: true,
+  api: true,
+  assets: true,
+  dashboard: true,
+  enterprise: true,
+  enterprises: true,
+  explore: true,
+  help: true,
+  issues: true,
+  login: true,
+  logout: true,
+  my: true,
+  notifications: true,
+  oauth: true,
+  organizations: true,
+  orgs: true,
+  password: true,
+  profile: true,
+  projects: true,
+  pull_requests: true,
+  register: true,
+  search: true,
+  settings: true,
+  signup: true,
+  snippets: true,
+  stars: true,
+  static: true,
+  users: true,
+};
+
 export function normalizeRepositoryUrl(value: string) {
   let url: URL;
   try {
@@ -72,27 +123,47 @@ export function normalizeRepositoryUrl(value: string) {
   }
   if (
     url.protocol !== 'https:' ||
-    url.hostname !== 'github.com' ||
+    (url.hostname !== 'github.com' && url.hostname !== 'gitee.com') ||
     url.port ||
     url.username ||
-    url.password
+    url.password ||
+    !/^https:\/\/(?:github\.com|gitee\.com)\//i.test(value.trim())
+  ) {
+    throw new ApplicationError('invalid');
+  }
+  const platform: Platform = url.hostname === 'github.com' ? 'github' : 'gitee';
+  if (
+    platform === 'gitee' &&
+    !/^https:\/\/gitee\.com\/[a-z\d][a-z\d_.-]{0,99}\/[a-z\d_.-]{1,100}\/?(?:[?#].*)?$/i.test(
+      value.trim(),
+    )
   ) {
     throw new ApplicationError('invalid');
   }
   const parts = url.pathname.replace(/\/$/, '').split('/').slice(1);
-  const owner = parts[0]?.toLowerCase();
-  const name = parts[1]?.replace(/\.git$/i, '').toLowerCase();
+  const owner = platform === 'github' ? parts[0]?.toLowerCase() : parts[0];
+  const name =
+    platform === 'github'
+      ? parts[1]?.replace(/\.git$/i, '').toLowerCase()
+      : parts[1];
   if (
     parts.length !== 2 ||
     !owner ||
     !name ||
-    !/^[a-z\d][a-z\d-]{0,38}$/.test(owner) ||
-    RESERVED_OWNERS.has(owner) ||
-    !/^[a-z\d_.-]{1,100}$/.test(name) ||
+    !(platform === 'github' ? GITHUB_LOGIN : GITEE_LOGIN).test(owner) ||
+    (platform === 'github'
+      ? RESERVED_OWNERS.has(owner.toLowerCase())
+      : GITEE_RESERVED_OWNERS[owner.toLowerCase()] === true) ||
+    !/^[a-z\d_.-]{1,100}$/i.test(name) ||
     name === '.' ||
     name === '..'
   ) {
     throw new ApplicationError('invalid');
   }
-  return { url: 'https://github.com/' + owner + '/' + name, owner, name };
+  return {
+    platform,
+    url: 'https://' + url.hostname + '/' + owner + '/' + name,
+    owner,
+    name,
+  };
 }
