@@ -74,6 +74,17 @@ function visible(element: HTMLElement): boolean {
   ) {
     if (current.hidden || current.getAttribute('aria-hidden') === 'true')
       return false;
+  }
+  if (typeof element.checkVisibility === 'function')
+    return element.checkVisibility({
+      checkOpacity: true,
+      checkVisibilityCSS: true,
+    });
+  for (
+    let current: HTMLElement | null = element;
+    current;
+    current = current.parentElement
+  ) {
     const style = current.ownerDocument.defaultView?.getComputedStyle(current);
     if (
       style &&
@@ -108,6 +119,7 @@ function starState(
   for (const form of document.querySelectorAll<HTMLFormElement>(
     'form[action]',
   )) {
+    if (!visible(form)) continue;
     let action: URL;
     try {
       action = new URL(form.getAttribute('action') ?? '', 'https://github.com');

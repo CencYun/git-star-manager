@@ -289,3 +289,38 @@ test('manager explains independent platform-token sync capabilities without expo
   ).toBeDisabled();
   await expect(accounts).not.toContainText('ghp_');
 });
+
+test('hidden native controls do not trigger extension-attributed deprecated CSS warnings', async ({
+  context,
+  extensionId,
+}) => {
+  const github = await context.newPage();
+  const cdp = await context.newCDPSession(github);
+  const deprecations: string[] = [];
+  await cdp.send('Log.enable');
+  cdp.on('Log.entryAdded', ({ entry }) => {
+    if (
+      entry.source === 'deprecation' &&
+      entry.stackTrace?.callFrames.some((frame) =>
+        frame.url.startsWith(`chrome-extension://${extensionId}/`),
+      )
+    )
+      deprecations.push(entry.text);
+  });
+  await context.route(repositoryUrl, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: githubFixture({ starred: true }).replace(
+        '</main>',
+        `<div style="display:none"><form action="/smoke/example/star">
+          <button style="position-visibility:var(--native-visibility, anchors-visible)">Star</button>
+        </form></div></main>`,
+      ),
+    }),
+  );
+  await github.goto(repositoryUrl);
+  await github.waitForSelector('[data-star-manager-entry]', {
+    state: 'attached',
+  });
+  expect(deprecations).toEqual([]);
+});
