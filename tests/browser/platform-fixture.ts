@@ -7,8 +7,8 @@ export function giteeFixture(starred = true) {
     <meta name="description" content="Gitee platform description">
     <title>smoke/example · Gitee</title></head><body><main>
     <h1>smoke/example</h1>
-    <span class="star-container${starred ? ' stared' : ''}">
-      <a class="ui button star" data-remote="true" href="/smoke/example/star">${starred ? 'Unstar' : 'Star'}</a>
+    <span class="basic buttons star-container ui${starred ? ' stared' : ''}">
+      <a class="ui button star" href="/smoke/example/star">${starred ? 'Unstar' : 'Star'}</a>
       <a class="ui button action-social-count" href="/smoke/example/stargazers">42</a>
     </span>
     <button id="remove-control">Hide native control</button>

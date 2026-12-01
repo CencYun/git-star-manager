@@ -318,9 +318,7 @@ function giteeStarState(
     if (!enabled(container)) continue;
     const controls = [
       ...container.querySelectorAll<HTMLAnchorElement>(
-        list
-          ? 'a.ui.button[data-remote="true"]'
-          : 'a.ui.button.star[data-remote="true"]',
+        list ? 'a.ui.button[data-remote="true"]' : 'a.ui.button.star',
       ),
     ].filter(enabled);
     if (controls.length !== 1) continue;
