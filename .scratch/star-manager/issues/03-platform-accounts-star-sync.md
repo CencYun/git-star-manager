@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 — GitHub 网页备注与本地管理闭环。
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 ## 范围与约束
 
@@ -24,6 +24,13 @@
 - [ ] 平台官方能力不足时显示具体限制和可用本地/Token 路径；不得把缺失能力伪装为完成。
 - [ ] 通过最高应用接口测试多账号隔离、分页完整度、部分失败与认领；用平台响应 fixture 验证 Adapter，并在 Chrome/Edge 验证真实连接和列表路径。
 - [ ] 用户可只连接 Gitee 完整使用同步功能；无需先完成 Gitee 网页增强票。
+
+## Comments
+
+- GitHub 的本地 Token 路径、只读 Star 分页 Adapter、IndexedDB 检查点、隔离、失败保留、账号断开／删除、认领、进度 UI 和平台响应 fixture 已实现。Token 指引推荐 Fine-grained `Starring: read`；不需要平台写权限。当前扩展没有配置 OAuth 客户端，因此连接不是 OAuth 登录。
+- Gitee 身份可通过单独本地 Token 确认，但官方已明确下线用户 Star 列表 API，无法实现这张票要求的 Gitee Star 全量导入。Gitee API Adapter 如实标记为不可用，不读订阅／收藏替代接口、不抓 DOM 冒充完整列表。官方公告：https://gitee.com/oschina/Official_1/blob/master/README.md；官方 Swagger：https://gitee.com/api/v5/swagger_doc。
+- GitHub 权限依据：https://docs.github.com/en/rest/authentication/permissions-required-for-fine-grained-personal-access-tokens?apiVersion=2026-03-10#user-permissions-for-starring 。OAuth 官方流程见 https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps；若交换流程需要 client secret，不将密钥打包到扩展。
+- 余项：票据要求的“只连接 Gitee 即可完成全量 Star 同步”与官方 API 退役事实冲突；需产品/维护者决定是否接受“仅身份连接、Star 列表不可同步”的降级。Chrome/Edge 使用真实账号的联网验收也尚未执行；测试 fixture 不代表平台通过。
 
 ## Coverage
 

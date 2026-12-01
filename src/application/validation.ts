@@ -3,7 +3,18 @@ import type { Platform } from './types';
 
 export class ApplicationError extends Error {
   constructor(
-    public readonly code: 'invalid' | 'conflict' | 'storage' | 'forbidden',
+    public readonly code:
+      | 'invalid'
+      | 'conflict'
+      | 'storage'
+      | 'forbidden'
+      | 'network'
+      | 'rate-limited'
+      | 'unauthorized'
+      | 'permission'
+      | 'invalid-response'
+      | 'unsupported'
+      | 'unconfirmed',
   ) {
     super(code);
     this.name = 'ApplicationError';

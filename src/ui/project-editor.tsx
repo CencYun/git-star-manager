@@ -26,10 +26,16 @@ export const ProjectEditor = forwardRef<
     project: StarProject;
     compact?: boolean;
     parentOrigin?: 'https://github.com' | 'https://gitee.com';
+    onClaimed?: (id: string) => void;
   }
->(function ProjectEditor({ project, compact = false, parentOrigin }, ref) {
-  const { t, preferences } = useUI();
+>(function ProjectEditor(
+  { project, compact = false, parentOrigin, onClaimed },
+  ref,
+) {
+  const { snapshot, t, preferences } = useUI();
   const { confirm, confirmation } = useConfirmation();
+  const [claimAccountId, setClaimAccountId] = useState('');
+  const [claiming, setClaiming] = useState(false);
   const id = useId();
   const [base, setBase] = useState<ProjectRecord>(project.record);
   const [draft, setDraft] = useState<Draft>({
@@ -39,6 +45,7 @@ export const ProjectEditor = forwardRef<
   });
   const [busy, setBusy] = useState<'save' | 'clear' | 'refresh' | null>(null);
   const [error, setError] = useState<TranslationKey | null>(null);
+  const [claimError, setClaimError] = useState<TranslationKey | null>(null);
   const [saved, setSaved] = useState(false);
   const [compared, setCompared] = useState(false);
   const [conflictDetected, setConflictDetected] = useState(false);
@@ -68,14 +75,14 @@ export const ProjectEditor = forwardRef<
 
   useEffect(() => {
     function beforeUnload(event: BeforeUnloadEvent) {
-      if (dirty || busy) {
+      if (dirty || busy || claiming) {
         event.preventDefault();
         event.returnValue = '';
       }
     }
     window.addEventListener('beforeunload', beforeUnload);
     return () => window.removeEventListener('beforeunload', beforeUnload);
-  }, [dirty, busy]);
+  }, [dirty, busy, claiming]);
 
   useEffect(() => {
     if (parentOrigin && window.parent !== window)
@@ -83,7 +90,7 @@ export const ProjectEditor = forwardRef<
         {
           channel: 'star-manager:editor',
           type: 'dirty',
-          dirty: dirty || !!busy,
+          dirty: dirty || !!busy || claiming,
         },
         parentOrigin,
       );
@@ -94,20 +101,20 @@ export const ProjectEditor = forwardRef<
           parentOrigin,
         );
     };
-  }, [dirty, busy, parentOrigin]);
+  }, [dirty, busy, claiming, parentOrigin]);
 
   useImperativeHandle(
     ref,
     () => ({
       async canLeave() {
-        if (busy) {
+        if (busy || claiming) {
           setError('busy');
           return false;
         }
         return !dirty || (await confirm(t.discardConfirm));
       },
     }),
-    [dirty, busy, t.discardConfirm, confirm],
+    [dirty, busy, claiming, t.discardConfirm, confirm],
   );
 
   async function persist(action: 'save' | 'clear') {
@@ -155,11 +162,74 @@ export const ProjectEditor = forwardRef<
     }
   }
 
+  const claimAccounts =
+    snapshot?.accounts.filter(
+      (account) =>
+        account.connected &&
+        account.platform === project.repository.platform &&
+        snapshot.projects.some(
+          (candidate) =>
+            candidate.scope.kind === 'platform-account' &&
+            candidate.scope.accountId === account.id &&
+            candidate.starState === 'api-confirmed' &&
+            ((project.repository.stableId !== null &&
+              candidate.repository.stableId === project.repository.stableId) ||
+              (candidate.repository.url === project.repository.url &&
+                (project.repository.stableId === null ||
+                  candidate.repository.stableId === null ||
+                  candidate.repository.stableId ===
+                    project.repository.stableId))),
+        ),
+    ) ?? [];
+
+  async function claim() {
+    const accountId = claimAccounts.some(
+      (account) => account.id === claimAccountId,
+    )
+      ? claimAccountId
+      : claimAccounts[0]?.id;
+    if (!accountId || busy || claiming) return;
+    if (dirty && !(await confirm(t.discardConfirm))) return;
+    setClaiming(true);
+    setClaimError(null);
+    setError(null);
+    try {
+      const projectId = await applicationClient.claimProject(
+        project.id,
+        accountId,
+      );
+      onClaimed?.(projectId);
+    } catch (cause) {
+      setClaimError(errorKey(cause));
+    } finally {
+      setClaiming(false);
+    }
+  }
+
   const hasPersonal = !!base.note || !!base.explanation || base.tags.length > 0;
   const scope =
     project.scope.kind === 'pending-account'
       ? `${t.pendingAccount} · ${project.scope.login}`
-      : t.unclaimed;
+      : project.scope.kind === 'platform-account'
+        ? `${t.platformAccount} · ${project.scope.login}`
+        : t.unclaimed;
+  const scopeHelp =
+    project.scope.kind === 'platform-account'
+      ? t.accountScopeDescription
+      : project.scope.kind === 'pending-account'
+        ? t.scopeDescription
+        : t.unclaimedDescription;
+
+  function formatMetadataDate(value: string | null) {
+    if (!value) return t.unknownValue;
+    const date = new Date(value);
+    return Number.isNaN(date.valueOf())
+      ? t.unknownValue
+      : new Intl.DateTimeFormat(preferences.locale, {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        }).format(date);
+  }
 
   return (
     <article
@@ -175,22 +245,70 @@ export const ProjectEditor = forwardRef<
         <div className="sm-badges">
           <span className="sm-badge">{t[project.repository.platform]}</span>
           <span className="sm-badge">{scope}</span>
-          <span className="sm-badge">{t.apiPending}</span>
+          <span className="sm-badge">
+            {project.starState === 'api-confirmed'
+              ? t.apiConfirmed
+              : t.apiPending}
+          </span>
         </div>
         <p className="sm-status-line">
           {project.starState === 'page-confirmed'
             ? t.pageConfirmed
             : project.starState === 'not-starred'
               ? t.starCancelled
-              : t.unverified}
+              : project.starState === 'api-confirmed'
+                ? t.apiConfirmed
+                : t.unverified}
         </p>
         <p className="sm-help">
-          {project.scope.kind === 'pending-account'
-            ? t.scopeDescription
-            : t.unclaimedDescription}{' '}
-          {t.apiDescription}
+          {scopeHelp}{' '}
+          {project.starState === 'api-confirmed' ? '' : t.apiDescription}
         </p>
       </section>
+      {!compact && project.scope.kind !== 'platform-account' && (
+        <section className="sm-claim" aria-labelledby={`${id}-claim-title`}>
+          <h3 id={`${id}-claim-title`}>{t.claimAccount}</h3>
+          <p className="sm-help">{t.claimHelp}</p>
+          {claimAccounts.length ? (
+            <div className="sm-claim-controls">
+              <label htmlFor={`${id}-claim-account`}>{t.claimAccount}</label>
+              <select
+                id={`${id}-claim-account`}
+                value={
+                  claimAccounts.some((account) => account.id === claimAccountId)
+                    ? claimAccountId
+                    : claimAccounts[0]?.id
+                }
+                disabled={claiming || busy !== null}
+                onChange={(event) => setClaimAccountId(event.target.value)}
+              >
+                {claimAccounts.map((account) => (
+                  <option value={account.id} key={account.id}>
+                    {account.login}
+                  </option>
+                ))}
+              </select>
+              <Button
+                variant="primary"
+                disabled={claiming || busy !== null}
+                onClick={() => void claim()}
+              >
+                {claiming ? t.claiming : t.claim}
+              </Button>
+            </div>
+          ) : (
+            <p className="sm-help" role="status">
+              {snapshot?.accounts.some(
+                (account) =>
+                  account.connected &&
+                  account.platform === project.repository.platform,
+              )
+                ? t.claimWaitSync
+                : t.connectAccountFirst}
+            </p>
+          )}
+        </section>
+      )}
 
       <section
         className="sm-platform-description"
@@ -198,6 +316,52 @@ export const ProjectEditor = forwardRef<
       >
         <h3 id={`${id}-platform`}>{t.platformDescription}</h3>
         <p>{project.repository.platformDescription || t.noDescription}</p>
+        <dl className="sm-repository-facts">
+          <div>
+            <dt>{t.metadataUrl}</dt>
+            <dd>
+              <RepositoryLink url={project.repository.url}>
+                {project.repository.url}
+              </RepositoryLink>
+            </dd>
+          </div>
+          <div>
+            <dt>{t.metadataStableId}</dt>
+            <dd>{project.repository.stableId ?? t.unknownValue}</dd>
+          </div>
+          <div>
+            <dt>{t.metadataTopics}</dt>
+            <dd>
+              {project.repository.topics === null
+                ? t.unknownValue
+                : project.repository.topics.join(', ') || t.noTopics}
+            </dd>
+          </div>
+          <div>
+            <dt>{t.metadataStarredAt}</dt>
+            <dd>
+              {project.starredAt ? (
+                <time dateTime={project.starredAt}>
+                  {formatMetadataDate(project.starredAt)}
+                </time>
+              ) : (
+                t.unknownValue
+              )}
+            </dd>
+          </div>
+          <div>
+            <dt>{t.metadataUpdatedAt}</dt>
+            <dd>
+              {project.repository.updatedAt ? (
+                <time dateTime={project.repository.updatedAt}>
+                  {formatMetadataDate(project.repository.updatedAt)}
+                </time>
+              ) : (
+                t.unknownValue
+              )}
+            </dd>
+          </div>
+        </dl>
       </section>
 
       <form
@@ -313,6 +477,19 @@ export const ProjectEditor = forwardRef<
                 </div>
               </section>
             )}
+          </Notice>
+        )}
+        {claimError && (
+          <Notice danger>
+            {
+              t[
+                claimError === 'conflict'
+                  ? 'claimConflict'
+                  : claimError === 'claimUnconfirmed'
+                    ? 'claimUnconfirmed'
+                    : claimError
+              ]
+            }
           </Notice>
         )}
         {error && error !== 'conflict' && <Notice danger>{t[error]}</Notice>}

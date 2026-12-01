@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createApplication } from '../application/application';
+import type { CredentialStore } from '../application/platform-sync';
 import {
   ApplicationError,
   normalizeRepositoryUrl,
@@ -8,6 +9,7 @@ import {
   recordFieldsSchema,
 } from '../application/validation';
 import type { Platform } from '../application/types';
+import { createPlatformAdapters } from '../platform/adapters';
 import { isStarListUrl, platformForPage } from '../page/adapter';
 import {
   CHANNEL,
@@ -17,9 +19,36 @@ import {
 } from '../runtime/messages';
 import type { RpcResult } from '../runtime/messages';
 
-const application = createApplication();
+// Restrict token storage before its first use, without delaying event listeners.
+const credentialsReady = chrome.storage.local.setAccessLevel({
+  accessLevel: 'TRUSTED_CONTEXTS',
+});
+void credentialsReady.catch(() => undefined);
+const credentials: CredentialStore = {
+  async get(accountId) {
+    await credentialsReady;
+    const key = 'platform-token:' + accountId;
+    const stored = (await chrome.storage.local.get(key))[key];
+    return typeof stored === 'string' ? stored : null;
+  },
+  async set(accountId, token) {
+    await credentialsReady;
+    await chrome.storage.local.set({ ['platform-token:' + accountId]: token });
+  },
+  async remove(accountId) {
+    await credentialsReady;
+    await chrome.storage.local.remove('platform-token:' + accountId);
+  },
+};
+const application = createApplication('star-manager', {
+  adapters: createPlatformAdapters(),
+  credentials,
+  onSyncProgress: notifyChanges,
+});
 const revision = z.number().int().nonnegative();
 const projectId = z.string().uuid();
+const accountId = z.string().uuid();
+const platform = z.enum(['github', 'gitee']);
 const messageSchema = z.discriminatedUnion('type', [
   z.strictObject({ channel: z.literal(CHANNEL), type: z.literal('snapshot') }),
   z.strictObject({
@@ -62,6 +91,33 @@ const messageSchema = z.discriminatedUnion('type', [
     type: z.literal('set-preferences'),
     preferences: preferencesSchema,
   }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('connect-account'),
+    platform,
+    token: z.string().min(1).max(4096),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('sync-account'),
+    accountId,
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('disconnect-account'),
+    accountId,
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('delete-account-data'),
+    accountId,
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('claim-project'),
+    projectId,
+    accountId,
+  }),
 ]);
 
 function extensionPage(sender: chrome.runtime.MessageSender) {
@@ -79,6 +135,11 @@ function pagePlatform(sender: chrome.runtime.MessageSender): Platform | null {
 
 const origins: Record<Platform, string> = {
   github: 'https://github.com/*',
+  gitee: 'https://gitee.com/*',
+};
+
+const apiOrigins: Record<Platform, string> = {
+  github: 'https://api.github.com/*',
   gitee: 'https://gitee.com/*',
 };
 const pageTabs = new Map<number, Platform>();
@@ -293,6 +354,51 @@ async function handle(
       await reconcilePageAccess();
       notifyChanges();
       return null;
+    case 'connect-account': {
+      if (
+        !(await chrome.permissions.contains({
+          origins: [apiOrigins[message.platform]],
+        }))
+      )
+        throw new ApplicationError('forbidden');
+      const account = await application.connectAccount(
+        message.platform,
+        message.token,
+      );
+      notifyChanges();
+      return account;
+    }
+    case 'sync-account': {
+      const account = (await application.snapshot()).accounts.find(
+        (item) => item.id === message.accountId,
+      );
+      if (!account) throw new ApplicationError('invalid');
+      if (
+        !(await chrome.permissions.contains({
+          origins: [apiOrigins[account.platform]],
+        }))
+      )
+        throw new ApplicationError('forbidden');
+      await application.syncAccount(message.accountId);
+      notifyChanges();
+      return null;
+    }
+    case 'disconnect-account':
+      await application.disconnectAccount(message.accountId);
+      notifyChanges();
+      return null;
+    case 'delete-account-data':
+      await application.deleteAccountData(message.accountId);
+      notifyChanges();
+      return null;
+    case 'claim-project': {
+      const project = await application.claimProject(
+        message.projectId,
+        message.accountId,
+      );
+      notifyChanges();
+      return { projectId: project.id };
+    }
   }
 }
 
@@ -320,3 +426,4 @@ chrome.runtime.onMessage.addListener(
     return true;
   },
 );
+console.log('[DEBUG-71ac] message listener registered');

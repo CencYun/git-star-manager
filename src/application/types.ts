@@ -1,9 +1,10 @@
 export type Platform = 'github' | 'gitee';
 
-/** Page identities are pending observations, never connected platform accounts. */
+/** Page identities stay provisional until the API confirms a platform account. */
 export type ProjectScope =
   | { kind: 'pending-account'; login: string }
-  | { kind: 'unclaimed'; id: string };
+  | { kind: 'unclaimed'; id: string }
+  | { kind: 'platform-account'; accountId: string; login: string };
 
 export interface Repository {
   platform: Platform;
@@ -12,6 +13,8 @@ export interface Repository {
   name: string;
   stableId: string | null;
   platformDescription: string | null;
+  topics: string[] | null;
+  updatedAt: string | null;
 }
 
 export interface RecordFields {
@@ -29,7 +32,7 @@ export interface StarProject {
   id: string;
   scope: ProjectScope;
   repository: Repository;
-  starState: 'page-confirmed' | 'not-starred' | 'unconfirmed';
+  starState: 'page-confirmed' | 'api-confirmed' | 'not-starred' | 'unconfirmed';
   starredAt: string | null;
   record: ProjectRecord;
 }
@@ -39,11 +42,41 @@ export interface Preferences {
   theme: 'system' | 'light' | 'dark';
   pageEnhancements: Record<Platform, boolean>;
 }
+export interface PlatformAccount {
+  id: string;
+  platform: Platform;
+  platformUserId: string;
+  login: string;
+  connected: boolean;
+  starSyncAvailable: boolean;
+  connectedAt: string;
+}
+
+export type AccountSyncError =
+  | 'network'
+  | 'rate-limited'
+  | 'unauthorized'
+  | 'permission'
+  | 'invalid-response'
+  | 'unsupported'
+  | 'conflict';
+
+export interface AccountSyncState {
+  status:
+    'idle' | 'syncing' | 'complete' | 'error' | 'unsupported' | 'disconnected';
+  page: number;
+  readCount: number;
+  lastSuccessfulAt: string | null;
+  error: AccountSyncError | null;
+  incomplete: boolean;
+}
 
 export interface AppSnapshot {
   projects: StarProject[];
   preferences: Preferences;
-  syncStatus: 'not-connected';
+  accounts: PlatformAccount[];
+  syncs: Record<string, AccountSyncState>;
+  syncStatus: 'not-connected' | 'syncing' | 'complete' | 'incomplete' | 'error';
 }
 
 /** Only confirmed page Star states cross this seam. No HTML or credentials. */
@@ -76,5 +109,10 @@ export interface StarManagementApplication {
   ): Promise<StarProject>;
   clearRecord(id: string, expectedRevision: number): Promise<StarProject>;
   setPreferences(preferences: Preferences): Promise<void>;
+  connectAccount(platform: Platform, token: string): Promise<PlatformAccount>;
+  syncAccount(accountId: string): Promise<void>;
+  disconnectAccount(accountId: string): Promise<void>;
+  deleteAccountData(accountId: string): Promise<void>;
+  claimProject(projectId: string, accountId: string): Promise<StarProject>;
   close(): Promise<void>;
 }

@@ -12,7 +12,9 @@ import { applicationClient } from '../runtime/client';
 import { errorKey, type TranslationKey } from './i18n';
 import { Button, Header, Loading, Notice, PrivacyFooter } from './primitives';
 import { ProjectEditor, type EditorHandle } from './project-editor';
+import { useConfirmation } from './confirmation';
 import { useUI } from './provider';
+import { projectScopeLabel, recentStarredProjects } from './recent-projects';
 
 function AddProject({ onAdd }: { onAdd: (id: string) => void }) {
   const { t } = useUI();
@@ -116,6 +118,208 @@ function PageEnhancementControls() {
   );
 }
 
+function AccountSyncControls() {
+  const { snapshot, t, preferences } = useUI();
+  const { confirm, confirmation } = useConfirmation();
+  const [tokens, setTokens] = useState<Record<Platform, string>>({
+    github: '',
+    gitee: '',
+  });
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<TranslationKey | null>(null);
+
+  async function connect(platform: Platform) {
+    const token = tokens[platform].trim();
+    if (!token) return;
+    setBusy('connect:' + platform);
+    setError(null);
+    try {
+      await applicationClient.connectAccount(platform, token);
+      setTokens((current) => ({ ...current, [platform]: '' }));
+    } catch (cause) {
+      setError(errorKey(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function operate(
+    operation: 'sync' | 'disconnect' | 'delete',
+    accountId: string,
+  ) {
+    if (operation === 'delete' && !(await confirm(t.deleteAccountDataConfirm)))
+      return;
+    setBusy(operation + ':' + accountId);
+    setError(null);
+    try {
+      if (operation === 'sync') await applicationClient.syncAccount(accountId);
+      if (operation === 'disconnect')
+        await applicationClient.disconnectAccount(accountId);
+      if (operation === 'delete')
+        await applicationClient.deleteAccountData(accountId);
+    } catch (cause) {
+      setError(errorKey(cause));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function syncLabel(accountId: string) {
+    const state = snapshot?.syncs[accountId];
+    switch (state?.status) {
+      case 'syncing':
+        return t.syncing;
+      case 'complete':
+        return t.accountSyncComplete;
+      case 'error':
+        return t.accountSyncError;
+      case 'unsupported':
+        return t.accountSyncUnsupported;
+      case 'disconnected':
+        return t.disconnected;
+      default:
+        return t.accountSyncIdle;
+    }
+  }
+
+  function syncErrorLabel(code: string) {
+    const labels: Record<string, string> = {
+      network: t.syncErrorNetwork,
+      'rate-limited': t.syncErrorRateLimited,
+      unauthorized: t.syncErrorUnauthorized,
+      permission: t.syncErrorPermission,
+      'invalid-response': t.syncErrorInvalidResponse,
+      conflict: t.syncErrorConflict,
+      unsupported: t.syncErrorUnsupported,
+    };
+    return labels[code] ?? t.unknownError;
+  }
+
+  function syncTime(value: string) {
+    const date = new Date(value);
+    return Number.isNaN(date.valueOf())
+      ? value
+      : new Intl.DateTimeFormat(preferences.locale, {
+          dateStyle: 'medium',
+          timeStyle: 'short',
+        }).format(date);
+  }
+
+  return (
+    <section className="sm-accounts" aria-labelledby="accounts-title">
+      <h2 id="accounts-title">{t.accountsTitle}</h2>
+      <p className="sm-help">{t.accountsHelp}</p>
+      <div className="sm-account-connect">
+        {(['github', 'gitee'] as const).map((platform) => (
+          <form
+            className="sm-account-form"
+            key={platform}
+            onSubmit={(event) => {
+              event.preventDefault();
+              void connect(platform);
+            }}
+          >
+            <label htmlFor={`token-${platform}`}>
+              {t[platform]} {t.tokenPlaceholder}
+            </label>
+            <input
+              id={`token-${platform}`}
+              type="password"
+              autoComplete="off"
+              placeholder={t.tokenPlaceholder}
+              value={tokens[platform]}
+              disabled={busy !== null}
+              onChange={(event) =>
+                setTokens((current) => ({
+                  ...current,
+                  [platform]: event.target.value,
+                }))
+              }
+            />
+            <p className="sm-help">
+              {platform === 'github' ? t.githubTokenHelp : t.giteeTokenHelp}
+            </p>
+            <Button
+              type="submit"
+              disabled={busy !== null || !tokens[platform].trim()}
+            >
+              {busy === 'connect:' + platform ? t.connecting : t.connect}
+            </Button>
+          </form>
+        ))}
+      </div>
+      <div className="sm-account-list">
+        {snapshot?.accounts.map((account) => {
+          const state = snapshot.syncs[account.id];
+          const operation = busy?.split(':')[0];
+          return (
+            <div className="sm-account-row" key={account.id}>
+              <div>
+                <strong>
+                  {t[account.platform]} · {account.login}
+                </strong>
+                <p className="sm-help">
+                  {account.connected ? t.connected : t.disconnected} ·{' '}
+                  {syncLabel(account.id)}
+                </p>
+                <p className="sm-help">
+                  {state?.readCount ?? 0} {t.accountReadCount}
+                  {(state?.status === 'syncing' || state?.incomplete) &&
+                    ` · ${t.accountSyncPage} ${state.page} · ${t.accountSyncIncomplete}`}
+                </p>
+                {state?.lastSuccessfulAt && (
+                  <p className="sm-help">
+                    {t.accountLastSuccessful}:{' '}
+                    <time dateTime={state.lastSuccessfulAt}>
+                      {syncTime(state.lastSuccessfulAt)}
+                    </time>
+                  </p>
+                )}
+                {state?.status === 'error' && state.error && (
+                  <p className="sm-account-error" role="status">
+                    {syncErrorLabel(state.error)}
+                  </p>
+                )}
+              </div>
+              <div className="sm-button-row">
+                <Button
+                  disabled={
+                    !account.connected ||
+                    !account.starSyncAvailable ||
+                    busy !== null
+                  }
+                  onClick={() => void operate('sync', account.id)}
+                >
+                  {operation === 'sync' && busy?.endsWith(account.id)
+                    ? t.syncing
+                    : account.starSyncAvailable
+                      ? t.syncNow
+                      : t.accountSyncUnsupported}
+                </Button>
+                <Button
+                  disabled={busy !== null || !account.connected}
+                  onClick={() => void operate('disconnect', account.id)}
+                >
+                  {t.disconnect}
+                </Button>
+                <Button
+                  variant="danger"
+                  disabled={busy !== null}
+                  onClick={() => void operate('delete', account.id)}
+                >
+                  {t.deleteAccountData}
+                </Button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+      {error && <Notice danger>{t[error]}</Notice>}
+      {confirmation}
+    </section>
+  );
+}
+
 function RecentProjects({
   title,
   projects,
@@ -153,9 +357,7 @@ function RecentProjects({
                     <span className="sm-badge">
                       {t[item.repository.platform]}
                     </span>{' '}
-                    {item.scope.kind === 'pending-account'
-                      ? `${t.pendingAccount} · ${item.scope.login}`
-                      : t.unclaimed}
+                    {projectScopeLabel(item.scope, t)}
                   </span>
                   {timestamp && !Number.isNaN(Date.parse(timestamp)) && (
                     <time className="sm-help" dateTime={timestamp}>
@@ -236,6 +438,7 @@ export function Manager() {
           </Button>
         </div>
         {snapshot && <PageEnhancementControls />}
+        {snapshot && <AccountSyncControls />}
         {error && (
           <Notice danger>
             {t[error]}
@@ -278,9 +481,7 @@ export function Manager() {
                           <span className="sm-badge">
                             {t[item.repository.platform]}
                           </span>{' '}
-                          {item.scope.kind === 'pending-account'
-                            ? `${t.pendingAccount} · ${item.scope.login}`
-                            : t.unclaimed}
+                          {projectScopeLabel(item.scope, t)}
                         </span>
                         <span className="sm-project-choice-preview">
                           {item.record.note ||
@@ -289,7 +490,9 @@ export function Manager() {
                               ? t.starCancelled
                               : item.starState === 'unconfirmed'
                                 ? t.unverified
-                                : t.apiPending)}
+                                : item.starState === 'api-confirmed'
+                                  ? t.apiConfirmed
+                                  : t.apiPending)}
                         </span>
                         {item.record.tags.length > 0 && (
                           <span className="sm-list-tags">
@@ -321,6 +524,12 @@ export function Manager() {
                   key={project.id}
                   ref={editor}
                   project={project}
+                  onClaimed={(id) => {
+                    setSelection(id);
+                    const url = new URL(window.location.href);
+                    url.searchParams.set('project', id);
+                    window.history.replaceState(null, '', url);
+                  }}
                 />
               ) : selection ? (
                 <div className="sm-empty-state">
@@ -378,19 +587,7 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
     [snapshot],
   );
   const recentStarred = useMemo(
-    () =>
-      (snapshot?.projects ?? [])
-        .filter(
-          (item) =>
-            item.starState === 'page-confirmed' &&
-            item.starredAt !== null &&
-            !Number.isNaN(Date.parse(item.starredAt)),
-        )
-        .sort(
-          (a, b) =>
-            Date.parse(b.starredAt ?? '') - Date.parse(a.starredAt ?? ''),
-        )
-        .slice(0, 5),
+    () => recentStarredProjects(snapshot?.projects ?? []),
     [snapshot],
   );
 
@@ -472,6 +669,13 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
 
   const reason = context?.reason;
   const waiting = !snapshot || contextLoading;
+  const syncStatusText = {
+    'not-connected': t.syncNotConnected,
+    syncing: t.syncing,
+    complete: t.accountSyncComplete,
+    incomplete: t.accountSyncIncomplete,
+    error: t.accountSyncError,
+  };
   return (
     <div className={`sm-app sm-compact sm-${mode}`}>
       <Header compact onClose={mode === 'editor' ? closeEditor : undefined} />
@@ -480,13 +684,13 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
           <h1>{mode === 'popup' ? t.popupTitle : t.editorTitle}</h1>
           <span className="sm-local-dot">{t.localOnly}</span>
         </div>
-        {mode === 'popup' && snapshot?.syncStatus === 'not-connected' && (
+        {mode === 'popup' && snapshot && (
           <p
             className="sm-help sm-popup-status"
             role="status"
             aria-label={t.syncStatus}
           >
-            {t.syncNotConnected}
+            {syncStatusText[snapshot.syncStatus]}
           </p>
         )}
         {mode === 'popup' && (

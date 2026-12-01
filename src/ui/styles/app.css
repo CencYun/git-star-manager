@@ -300,6 +300,109 @@
     padding: 0.5rem;
     font-size: var(--sm-text-sm);
   }
+  .sm-accounts {
+    display: grid;
+    gap: 0.8rem;
+    padding: 1.15rem;
+    margin-bottom: 1.5rem;
+    border: 1px solid var(--sm-border);
+    border-radius: var(--sm-radius);
+    background: var(--sm-surface);
+  }
+  .sm-accounts h2 {
+    font-size: var(--sm-text-base);
+  }
+  .sm-account-connect {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+    gap: 0.8rem;
+  }
+  .sm-account-form {
+    display: grid;
+    gap: 0.55rem;
+    padding: 0.85rem;
+    border: 1px solid var(--sm-border);
+    border-radius: var(--sm-radius-sm);
+    min-width: 0;
+  }
+  .sm-account-form label,
+  .sm-claim-controls label {
+    font-size: var(--sm-text-sm);
+  }
+  .sm-account-form input {
+    min-width: 0;
+    font-size: var(--sm-text-sm);
+  }
+  .sm-account-list {
+    display: grid;
+    gap: 0.65rem;
+  }
+  .sm-account-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 0.8rem;
+    padding-top: 0.75rem;
+    border-top: 1px solid var(--sm-border);
+    min-width: 0;
+  }
+  .sm-account-row > div:first-child {
+    min-width: min(100%, 240px);
+    overflow-wrap: anywhere;
+  }
+  .sm-account-row .sm-help {
+    margin-top: 0.2rem;
+  }
+  .sm-account-error {
+    color: var(--sm-danger);
+    font-size: var(--sm-text-sm);
+  }
+  .sm-claim {
+    display: grid;
+    gap: 0.65rem;
+    padding: 1rem;
+    border: 1px solid var(--sm-border);
+    border-radius: var(--sm-radius);
+  }
+  .sm-claim h3 {
+    font-size: var(--sm-text-sm);
+  }
+  .sm-claim-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: end;
+    gap: 0.65rem;
+  }
+  .sm-claim-controls label {
+    display: grid;
+    flex: 1 1 12rem;
+    gap: 0.35rem;
+  }
+  .sm-claim-controls select {
+    min-width: 0;
+    width: 100%;
+    padding: 0.55rem 0.65rem;
+  }
+  .sm-repository-facts {
+    display: grid;
+    gap: 0.5rem;
+    margin-top: 0.8rem;
+    font-size: var(--sm-text-sm);
+  }
+  .sm-repository-facts > div {
+    display: grid;
+    grid-template-columns: minmax(8rem, 0.4fr) minmax(0, 1fr);
+    gap: 0.75rem;
+  }
+  .sm-repository-facts dt {
+    color: var(--sm-text-muted);
+  }
+  .sm-repository-facts dd {
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
   .sm-workspace {
     display: grid;
     grid-template-columns: minmax(260px, 310px) minmax(0, 1fr);
@@ -787,6 +890,9 @@
   }
   .sm-project-editor {
     padding: 1.25rem;
+  }
+  .sm-account-row .sm-button-row {
+    min-width: 0;
   }
   .sm-editor-compact {
     padding: 0;

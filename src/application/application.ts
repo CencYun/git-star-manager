@@ -1,6 +1,10 @@
 import type {
+  AccountSyncError,
+  AccountSyncState,
   AppSnapshot,
   PageObservation,
+  Platform,
+  PlatformAccount,
   Preferences,
   ProjectRecord,
   ProjectScope,
@@ -9,6 +13,13 @@ import type {
   StarManagementApplication,
   StarProject,
 } from './types';
+import type {
+  ApplicationDependencies,
+  PlatformIdentity,
+  PlatformRepository,
+  StarredPage,
+} from './platform-sync';
+import { PlatformAdapterError } from './platform-sync';
 import {
   ApplicationError,
   normalizeRepositoryUrl,
@@ -17,12 +28,12 @@ import {
   recordFieldsSchema,
   validated,
 } from './validation';
-
 interface StoredProject {
   id: string;
   scope: ProjectScope;
   starState: StarProject['starState'];
   starredAt: string | null;
+  syncGeneration?: number;
 }
 interface StoredRepository extends Repository {
   id: string;
@@ -31,7 +42,16 @@ interface StoredRepository extends Repository {
 interface StoredRecord extends ProjectRecord {
   id: string;
 }
+interface StoredSyncState extends AccountSyncState {
+  id: string;
+  cursor: string | null;
+  generation: number;
+  runId?: string | null;
+}
 const projectStores = ['projects', 'repositories', 'records'];
+// Credentials live outside IndexedDB, so serialize their changes across app instances.
+const credentialWrites = new Map<string, Promise<unknown>>();
+
 const defaultPreferences: Preferences = {
   locale: 'zh-CN',
   theme: 'system',
@@ -58,14 +78,17 @@ function result<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 function openDatabase(name: string): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(name, 2);
+  return new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(name, 3);
     request.onupgradeneeded = (event) => {
       const db = request.result;
       if (event.oldVersion === 0) {
-        for (const store of [...projectStores, 'settings']) {
+        for (const store of [...projectStores, 'settings', 'accounts', 'syncs'])
           db.createObjectStore(store, { keyPath: 'id' });
-        }
+      } else {
+        for (const store of ['accounts', 'syncs'])
+          if (!db.objectStoreNames.contains(store))
+            db.createObjectStore(store, { keyPath: 'id' });
       }
       const tx = request.transaction;
       if (!tx) throw new ApplicationError('storage');
@@ -98,12 +121,23 @@ function openDatabase(name: string): Promise<IDBDatabase> {
           }
         };
       }
-      repositories.createIndex('scope-url', ['platform', 'scopeKey', 'url']);
-      repositories.createIndex(
-        'scope-stable-id',
-        ['platform', 'scopeKey', 'stableId'],
-        { unique: true },
-      );
+      const accounts = tx.objectStore('accounts');
+      if (!accounts.indexNames.contains('platform-user-id'))
+        accounts.createIndex(
+          'platform-user-id',
+          ['platform', 'platformUserId'],
+          {
+            unique: true,
+          },
+        );
+      if (!repositories.indexNames.contains('scope-url'))
+        repositories.createIndex('scope-url', ['platform', 'scopeKey', 'url']);
+      if (!repositories.indexNames.contains('scope-stable-id'))
+        repositories.createIndex(
+          'scope-stable-id',
+          ['platform', 'scopeKey', 'stableId'],
+          { unique: true },
+        );
     };
     request.onsuccess = () => {
       request.result.onversionchange = () => request.result.close();
@@ -115,9 +149,19 @@ function openDatabase(name: string): Promise<IDBDatabase> {
 }
 
 function scopeIdentity(scope: ProjectScope) {
-  return scope.kind === 'pending-account'
-    ? 'pending:' + scope.login
-    : 'unclaimed:' + scope.id;
+  switch (scope.kind) {
+    case 'pending-account':
+      return 'pending:' + scope.login;
+    case 'unclaimed':
+      return 'unclaimed:' + scope.id;
+    case 'platform-account':
+      return 'account:' + scope.accountId;
+  }
+}
+
+function validateIdentifier(value: string) {
+  if (typeof value !== 'string' || !value.trim() || value.length > 256)
+    throw new ApplicationError('invalid');
 }
 
 function projectView(
@@ -128,10 +172,20 @@ function projectView(
   if (!project || !repository || !record) throw new ApplicationError('invalid');
   const { id: repositoryId, scopeKey, ...metadata } = repository;
   const { id: recordId, ...personal } = record;
+  const { syncGeneration, ...membership } = project;
   void repositoryId;
   void scopeKey;
   void recordId;
-  return { ...project, repository: metadata, record: personal };
+  void syncGeneration;
+  return {
+    ...membership,
+    repository: {
+      ...metadata,
+      topics: repository.topics ?? null,
+      updatedAt: repository.updatedAt ?? null,
+    },
+    record: personal,
+  };
 }
 
 async function loadProject(
@@ -147,20 +201,62 @@ async function loadProject(
   ]);
   return projectView(project, repository, record);
 }
+function syncView(sync: StoredSyncState): AccountSyncState {
+  return {
+    status: sync.status,
+    page: sync.page,
+    readCount: sync.readCount,
+    lastSuccessfulAt: sync.lastSuccessfulAt,
+    error: sync.error,
+    incomplete: sync.incomplete,
+  };
+}
 
 /** IndexedDB transactions, not worker memory, own identity and write ordering. */
 export function createApplication(
   databaseName = 'star-manager',
+  dependencies: ApplicationDependencies = {},
 ): StarManagementApplication {
   let database: Promise<IDBDatabase> | undefined;
-  const getDatabase = () => (database ??= openDatabase(databaseName));
+  let closed = false;
+  const getDatabase = () => {
+    if (closed) throw new ApplicationError('storage');
+    return (database ??= openDatabase(databaseName));
+  };
+  const activeSyncs = new Map<string, AbortController>();
+
+  function changeCredentials<T>(work: () => Promise<T>): Promise<T> {
+    const operation = (credentialWrites.get(databaseName) ?? Promise.resolve())
+      .catch(() => undefined)
+      .then(work);
+    credentialWrites.set(databaseName, operation);
+    void operation
+      .finally(() => {
+        if (credentialWrites.get(databaseName) === operation)
+          credentialWrites.delete(databaseName);
+      })
+      .catch(() => undefined);
+    return operation;
+  }
+
+  function stopSync(accountId: string) {
+    activeSyncs.get(accountId)?.abort();
+    activeSyncs.delete(accountId);
+  }
 
   async function transaction<T>(
     stores: string[],
     mode: IDBTransactionMode,
     work: (tx: IDBTransaction) => Promise<T>,
   ): Promise<T> {
-    const tx = (await getDatabase()).transaction(stores, mode);
+    const db = await getDatabase();
+    if (closed) throw new ApplicationError('storage');
+    let tx: IDBTransaction;
+    try {
+      tx = db.transaction(stores, mode);
+    } catch {
+      throw new ApplicationError('storage');
+    }
     const complete = new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(new ApplicationError('storage'));
@@ -224,7 +320,10 @@ export function createApplication(
         throw new ApplicationError('conflict');
       const stableRepository = stableMatches?.[0];
       const urlMatch = compatible[0];
-      if (stableRepository && urlMatch && stableRepository.id !== urlMatch.id)
+      if (
+        stableRepository &&
+        urlMatches.some((match) => match.id !== stableRepository.id)
+      )
         throw new ApplicationError('conflict');
       const previous = stableRepository ?? urlMatch;
       if (!previous && starState === 'not-starred') return null;
@@ -240,23 +339,34 @@ export function createApplication(
         return loadProject(tx, id);
       }
       const project: StoredProject = {
+        ...existing,
         id,
         scope,
-        starState,
+        starState:
+          existing?.starState === 'api-confirmed' ? 'api-confirmed' : starState,
         starredAt:
-          input.starredAt ??
-          (existing?.starState === 'not-starred'
-            ? null
-            : (existing?.starredAt ?? null)),
+          existing?.syncGeneration !== undefined
+            ? existing.starredAt
+            : (input.starredAt ??
+              (existing?.starState === 'not-starred'
+                ? null
+                : (existing?.starredAt ?? null))),
       };
-      const repository: StoredRepository = {
-        id,
-        scopeKey,
-        ...normalized,
-        stableId: input.stableId ?? previous?.stableId ?? null,
-        platformDescription:
-          input.platformDescription ?? previous?.platformDescription ?? null,
-      };
+      const repository: StoredRepository =
+        existing?.syncGeneration !== undefined && previous
+          ? previous
+          : {
+              id,
+              scopeKey,
+              ...normalized,
+              stableId: input.stableId ?? previous?.stableId ?? null,
+              platformDescription:
+                input.platformDescription ??
+                previous?.platformDescription ??
+                null,
+              topics: previous?.topics ?? null,
+              updatedAt: previous?.updatedAt ?? null,
+            };
       tx.objectStore('projects').put(project);
       tx.objectStore('repositories').put(repository);
       if (!existing) {
@@ -299,21 +409,690 @@ export function createApplication(
     });
   }
 
+  function initialSyncState(id: string): StoredSyncState {
+    return {
+      id,
+      status: 'idle',
+      cursor: null,
+      generation: 0,
+      runId: null,
+      page: 1,
+      readCount: 0,
+      lastSuccessfulAt: null,
+      error: null,
+      incomplete: true,
+    };
+  }
+
+  async function saveSyncedRepository(
+    tx: IDBTransaction,
+    account: PlatformAccount,
+    generation: number,
+    input: PlatformRepository,
+  ) {
+    if (
+      !input ||
+      typeof input.url !== 'string' ||
+      typeof input.owner !== 'string' ||
+      typeof input.name !== 'string'
+    )
+      throw new ApplicationError('invalid-response');
+    let normalized: Pick<Repository, 'platform' | 'url' | 'owner' | 'name'>;
+    try {
+      normalized = normalizeRepositoryUrl(input.url);
+    } catch {
+      throw new ApplicationError('invalid-response');
+    }
+    const owner =
+      account.platform === 'github' ? input.owner.toLowerCase() : input.owner;
+    const name =
+      account.platform === 'github' ? input.name.toLowerCase() : input.name;
+    if (
+      normalized.platform !== account.platform ||
+      normalized.owner !== owner ||
+      normalized.name !== name ||
+      (input.stableId !== null &&
+        (typeof input.stableId !== 'string' ||
+          !/^[1-9]\d{0,29}$/.test(input.stableId))) ||
+      (input.platformDescription !== null &&
+        (typeof input.platformDescription !== 'string' ||
+          input.platformDescription.length > 4000)) ||
+      (input.topics !== null &&
+        (!Array.isArray(input.topics) ||
+          input.topics.some((topic) => typeof topic !== 'string'))) ||
+      (input.updatedAt !== null &&
+        (typeof input.updatedAt !== 'string' ||
+          !Number.isFinite(Date.parse(input.updatedAt)))) ||
+      (input.starredAt !== null &&
+        (typeof input.starredAt !== 'string' ||
+          !Number.isFinite(Date.parse(input.starredAt))))
+    )
+      throw new ApplicationError('invalid-response');
+
+    const scope: ProjectScope = {
+      kind: 'platform-account',
+      accountId: account.id,
+      login: account.login,
+    };
+    const scopeKey = scopeIdentity(scope);
+    const repositories = tx.objectStore('repositories');
+    const [stableMatches, urlMatches] = await Promise.all([
+      input.stableId === null
+        ? Promise.resolve([] as StoredRepository[])
+        : result<StoredRepository[]>(
+            repositories
+              .index('scope-stable-id')
+              .getAll([account.platform, scopeKey, input.stableId]),
+          ),
+      result<StoredRepository[]>(
+        repositories
+          .index('scope-url')
+          .getAll([account.platform, scopeKey, normalized.url]),
+      ),
+    ]);
+    if (stableMatches.length > 1 || urlMatches.length > 1)
+      throw new ApplicationError('conflict');
+    const stableMatch = stableMatches[0];
+    const urlMatch = urlMatches[0];
+    if (
+      (stableMatch && urlMatch && stableMatch.id !== urlMatch.id) ||
+      (urlMatch &&
+        input.stableId !== null &&
+        urlMatch.stableId !== null &&
+        urlMatch.stableId !== input.stableId)
+    )
+      throw new ApplicationError('conflict');
+
+    const previous = stableMatch ?? urlMatch;
+    const id = previous?.id ?? crypto.randomUUID();
+    const existing = previous
+      ? await result<StoredProject | undefined>(
+          tx.objectStore('projects').get(id),
+        )
+      : undefined;
+    const project: StoredProject = {
+      id,
+      scope,
+      starState: 'api-confirmed',
+      starredAt: input.starredAt,
+      syncGeneration: generation,
+    };
+    const repository: StoredRepository = {
+      id,
+      scopeKey,
+      ...normalized,
+      stableId: input.stableId ?? previous?.stableId ?? null,
+      platformDescription: input.platformDescription,
+      topics: input.topics,
+      updatedAt: input.updatedAt,
+    };
+    tx.objectStore('projects').put(project);
+    repositories.put(repository);
+    if (!existing)
+      tx.objectStore('records').add({
+        id,
+        note: '',
+        explanation: '',
+        tags: [],
+        revision: 0,
+        updatedAt: new Date().toISOString(),
+      } satisfies StoredRecord);
+    return id;
+  }
+
+  async function connectAccount(
+    platform: Platform,
+    token: string,
+  ): Promise<PlatformAccount> {
+    if (
+      (platform !== 'github' && platform !== 'gitee') ||
+      typeof token !== 'string' ||
+      !token.trim() ||
+      token.length > 4096
+    )
+      throw new ApplicationError('invalid');
+    const adapter = dependencies.adapters?.[platform];
+    const credentials = dependencies.credentials;
+    if (!adapter || !credentials) throw new ApplicationError('unsupported');
+    let identity: PlatformIdentity;
+    try {
+      identity = await adapter.authenticate(token);
+    } catch (error) {
+      throw new ApplicationError(
+        error instanceof PlatformAdapterError && error.code !== 'cancelled'
+          ? error.code
+          : 'network',
+      );
+    }
+    const loginPattern =
+      platform === 'github'
+        ? /^[a-z\d][a-z\d-]{0,38}$/i
+        : /^[a-z\d][a-z\d_.-]{0,99}$/i;
+    if (
+      !identity ||
+      typeof identity.platformUserId !== 'string' ||
+      !/^[1-9]\d{0,29}$/.test(identity.platformUserId) ||
+      typeof identity.login !== 'string' ||
+      !loginPattern.test(identity.login)
+    )
+      throw new ApplicationError('invalid-response');
+
+    const connected = await changeCredentials(async () => {
+      const reserved = await transaction(
+        ['accounts', 'syncs'],
+        'readwrite',
+        async (tx) => {
+          const accounts = tx.objectStore('accounts');
+          const existing = await result<PlatformAccount | undefined>(
+            accounts
+              .index('platform-user-id')
+              .get([platform, identity.platformUserId]),
+          );
+          const account: PlatformAccount = {
+            id: existing?.id ?? crypto.randomUUID(),
+            platform,
+            platformUserId: identity.platformUserId,
+            login: identity.login,
+            connected: false,
+            starSyncAvailable: adapter.supportsStarredRepositories,
+            connectedAt: existing?.connectedAt ?? new Date().toISOString(),
+          };
+          const syncs = tx.objectStore('syncs');
+          const previous =
+            (await result<StoredSyncState | undefined>(
+              syncs.get(account.id),
+            )) ?? initialSyncState(account.id);
+          const generation = previous.generation + 1;
+          await result(accounts.put(account));
+          await result(
+            syncs.put({
+              ...previous,
+              generation,
+              runId: null,
+              cursor: null,
+              page: 1,
+              readCount: 0,
+              status: 'idle',
+              error: null,
+              incomplete: true,
+            } satisfies StoredSyncState),
+          );
+          return { account, generation };
+        },
+      );
+      stopSync(reserved.account.id);
+      try {
+        await credentials.set(reserved.account.id, token);
+      } catch {
+        throw new ApplicationError('storage');
+      }
+      const account = await transaction(
+        ['accounts', 'syncs'],
+        'readwrite',
+        async (tx) => {
+          const accounts = tx.objectStore('accounts');
+          const current = await result<PlatformAccount | undefined>(
+            accounts.get(reserved.account.id),
+          );
+          const sync = await result<StoredSyncState | undefined>(
+            tx.objectStore('syncs').get(reserved.account.id),
+          );
+          if (!current || sync?.generation !== reserved.generation)
+            throw new ApplicationError('conflict');
+          const value = { ...current, connected: true };
+          await result(accounts.put(value));
+          return value;
+        },
+      );
+      return { account, generation: reserved.generation };
+    });
+    dependencies.onSyncProgress?.();
+    await syncAccount(connected.account.id, connected.generation);
+    return connected.account;
+  }
+
+  async function syncAccount(
+    accountId: string,
+    expectedGeneration?: number,
+  ): Promise<void> {
+    validateIdentifier(accountId);
+    const initial = await transaction(
+      ['accounts', 'syncs'],
+      'readonly',
+      async (tx) => ({
+        account: await result<PlatformAccount | undefined>(
+          tx.objectStore('accounts').get(accountId),
+        ),
+        sync: await result<StoredSyncState | undefined>(
+          tx.objectStore('syncs').get(accountId),
+        ),
+      }),
+    );
+    if (closed) return;
+    if (
+      expectedGeneration !== undefined &&
+      initial.sync?.generation !== expectedGeneration
+    )
+      return;
+    const account = initial.account;
+    if (!account) throw new ApplicationError('invalid');
+    if (!account.connected) throw new ApplicationError('forbidden');
+    const adapter = dependencies.adapters?.[account.platform];
+    if (!adapter) throw new ApplicationError('unsupported');
+    if (activeSyncs.has(accountId)) throw new ApplicationError('conflict');
+    const controller = new AbortController();
+    const runId = crypto.randomUUID();
+    activeSyncs.set(accountId, controller);
+    let checkpoint: StoredSyncState | undefined;
+
+    async function currentRun(tx: IDBTransaction): Promise<StoredSyncState> {
+      const storedAccount = await result<PlatformAccount | undefined>(
+        tx.objectStore('accounts').get(accountId),
+      );
+      const current = await result<StoredSyncState | undefined>(
+        tx.objectStore('syncs').get(accountId),
+      );
+      if (
+        controller.signal.aborted ||
+        !storedAccount?.connected ||
+        !current ||
+        !checkpoint ||
+        current.runId !== runId ||
+        current.generation !== checkpoint.generation ||
+        current.cursor !== checkpoint.cursor ||
+        current.status !== 'syncing'
+      )
+        throw new PlatformAdapterError('cancelled');
+      return current;
+    }
+
+    try {
+      checkpoint = await transaction(
+        ['accounts', 'syncs'],
+        'readwrite',
+        async (tx) => {
+          const storedAccount = await result<PlatformAccount | undefined>(
+            tx.objectStore('accounts').get(accountId),
+          );
+          const syncs = tx.objectStore('syncs');
+          const previous =
+            (await result<StoredSyncState | undefined>(syncs.get(accountId))) ??
+            initialSyncState(accountId);
+          if (
+            controller.signal.aborted ||
+            !storedAccount?.connected ||
+            previous.generation !== (initial.sync?.generation ?? 0)
+          )
+            throw new PlatformAdapterError('cancelled');
+          const supported =
+            storedAccount.starSyncAvailable &&
+            adapter.supportsStarredRepositories;
+          const resume =
+            previous.cursor !== null &&
+            (previous.status === 'error' || previous.status === 'syncing');
+          const next: StoredSyncState = {
+            ...previous,
+            runId,
+            status: supported ? 'syncing' : 'unsupported',
+            cursor: supported ? (resume ? previous.cursor : '1') : null,
+            generation: resume ? previous.generation : previous.generation + 1,
+            page: resume ? previous.page : 1,
+            readCount: resume ? previous.readCount : 0,
+            error: supported ? null : 'unsupported',
+            incomplete: true,
+          };
+          await result(syncs.put(next));
+          return next;
+        },
+      );
+      dependencies.onSyncProgress?.();
+      if (checkpoint.status === 'unsupported') return;
+      let token: string | null | undefined;
+      try {
+        token = await dependencies.credentials?.get(accountId);
+      } catch {
+        throw new ApplicationError('storage');
+      }
+      if (typeof token !== 'string' || !token.trim() || token.length > 4096)
+        throw new PlatformAdapterError('unauthorized');
+
+      while (checkpoint.cursor !== null) {
+        if (controller.signal.aborted)
+          throw new PlatformAdapterError('cancelled');
+        await transaction(['accounts', 'syncs'], 'readonly', currentRun);
+        if (controller.signal.aborted)
+          throw new PlatformAdapterError('cancelled');
+        const cursor = checkpoint.cursor;
+        let page: StarredPage;
+        try {
+          page = await adapter.starredPage(token, cursor, controller.signal);
+        } catch (error) {
+          throw error instanceof PlatformAdapterError
+            ? error
+            : new PlatformAdapterError('network');
+        }
+        if (controller.signal.aborted)
+          throw new PlatformAdapterError('cancelled');
+        if (
+          !page ||
+          !Array.isArray(page.repositories) ||
+          (page.nextCursor !== null &&
+            (typeof page.nextCursor !== 'string' ||
+              !/^[1-9]\d*$/.test(page.nextCursor) ||
+              !Number.isSafeInteger(Number(page.nextCursor)) ||
+              Number(page.nextCursor) <= Number(cursor)))
+        )
+          throw new PlatformAdapterError('invalid-response');
+        checkpoint = await transaction(
+          [...projectStores, 'accounts', 'syncs'],
+          'readwrite',
+          async (tx) => {
+            const current = await currentRun(tx);
+            for (const repository of page.repositories) {
+              if (controller.signal.aborted)
+                throw new PlatformAdapterError('cancelled');
+              await saveSyncedRepository(
+                tx,
+                account,
+                current.generation,
+                repository,
+              );
+            }
+            if (controller.signal.aborted)
+              throw new PlatformAdapterError('cancelled');
+            const next: StoredSyncState = {
+              ...current,
+              cursor: page.nextCursor,
+              page: page.nextCursor === null ? current.page : current.page + 1,
+              readCount: current.readCount + page.repositories.length,
+              status: page.nextCursor === null ? 'complete' : 'syncing',
+              lastSuccessfulAt:
+                page.nextCursor === null
+                  ? new Date().toISOString()
+                  : current.lastSuccessfulAt,
+              error: null,
+              incomplete: page.nextCursor !== null,
+            };
+            if (page.nextCursor === null) {
+              const projects = await result<StoredProject[]>(
+                tx.objectStore('projects').getAll(),
+              );
+              for (const project of projects)
+                if (
+                  project.scope.kind === 'platform-account' &&
+                  project.scope.accountId === accountId &&
+                  project.syncGeneration !== current.generation &&
+                  project.starState === 'api-confirmed'
+                )
+                  tx.objectStore('projects').put({
+                    ...project,
+                    starState: 'not-starred',
+                  });
+            }
+            if (controller.signal.aborted)
+              throw new PlatformAdapterError('cancelled');
+            await result(tx.objectStore('syncs').put(next));
+            return next;
+          },
+        );
+        dependencies.onSyncProgress?.();
+      }
+    } catch (error) {
+      if (closed && controller.signal.aborted) return;
+      const storageError =
+        error instanceof ApplicationError && error.code === 'storage';
+      if (
+        !storageError &&
+        (controller.signal.aborted ||
+          (error instanceof PlatformAdapterError && error.code === 'cancelled'))
+      )
+        return;
+      const syncError: AccountSyncError | null = storageError
+        ? null
+        : error instanceof PlatformAdapterError && error.code !== 'cancelled'
+          ? error.code
+          : error instanceof ApplicationError && error.code === 'conflict'
+            ? 'conflict'
+            : 'invalid-response';
+      const changed = await transaction(
+        ['accounts', 'syncs'],
+        'readwrite',
+        async (tx) => {
+          const storedAccount = await result<PlatformAccount | undefined>(
+            tx.objectStore('accounts').get(accountId),
+          );
+          const syncs = tx.objectStore('syncs');
+          const current = await result<StoredSyncState | undefined>(
+            syncs.get(accountId),
+          );
+          if (
+            !current ||
+            current.runId !== runId ||
+            current.generation !== checkpoint?.generation ||
+            current.status !== 'syncing'
+          )
+            return false;
+          await result(
+            syncs.put({
+              ...current,
+              status: storedAccount?.connected ? 'error' : 'disconnected',
+              error: storedAccount?.connected ? syncError : null,
+              incomplete: true,
+            } satisfies StoredSyncState),
+          );
+          return true;
+        },
+      );
+      if (changed) dependencies.onSyncProgress?.();
+      if (storageError) throw error;
+    } finally {
+      if (activeSyncs.get(accountId) === controller)
+        activeSyncs.delete(accountId);
+    }
+  }
+
+  async function disconnectAccount(accountId: string): Promise<void> {
+    validateIdentifier(accountId);
+    stopSync(accountId);
+    const credentials = dependencies.credentials;
+    if (!credentials) throw new ApplicationError('unsupported');
+    await changeCredentials(async () => {
+      await transaction(['accounts', 'syncs'], 'readwrite', async (tx) => {
+        const accounts = tx.objectStore('accounts');
+        const account = await result<PlatformAccount | undefined>(
+          accounts.get(accountId),
+        );
+        if (!account) throw new ApplicationError('invalid');
+        await result(accounts.put({ ...account, connected: false }));
+        const syncs = tx.objectStore('syncs');
+        const current =
+          (await result<StoredSyncState | undefined>(syncs.get(accountId))) ??
+          initialSyncState(accountId);
+        await result(
+          syncs.put({
+            ...current,
+            generation: current.generation + 1,
+            runId: null,
+            status: 'disconnected',
+            cursor: null,
+            error: null,
+            incomplete: true,
+          } satisfies StoredSyncState),
+        );
+      });
+      stopSync(accountId);
+      try {
+        await credentials.remove(accountId);
+      } catch {
+        throw new ApplicationError('storage');
+      }
+    });
+    dependencies.onSyncProgress?.();
+  }
+
+  async function deleteAccountData(accountId: string): Promise<void> {
+    validateIdentifier(accountId);
+    stopSync(accountId);
+    await transaction(
+      [...projectStores, 'accounts', 'syncs'],
+      'readwrite',
+      async (tx) => {
+        const account = await result<PlatformAccount | undefined>(
+          tx.objectStore('accounts').get(accountId),
+        );
+        if (!account) throw new ApplicationError('invalid');
+        const projects = await result<StoredProject[]>(
+          tx.objectStore('projects').getAll(),
+        );
+        for (const project of projects)
+          if (
+            project.scope.kind === 'platform-account' &&
+            project.scope.accountId === accountId
+          ) {
+            tx.objectStore('projects').delete(project.id);
+            tx.objectStore('repositories').delete(project.id);
+            tx.objectStore('records').delete(project.id);
+          }
+        const syncs = tx.objectStore('syncs');
+        const current =
+          (await result<StoredSyncState | undefined>(syncs.get(accountId))) ??
+          initialSyncState(accountId);
+        await result(
+          syncs.put({
+            ...initialSyncState(accountId),
+            status: !account.starSyncAvailable
+              ? 'unsupported'
+              : account.connected
+                ? 'idle'
+                : 'disconnected',
+            generation: current.generation + 1,
+            error: !account.starSyncAvailable ? 'unsupported' : null,
+          }),
+        );
+      },
+    );
+    stopSync(accountId);
+    dependencies.onSyncProgress?.();
+  }
+
+  async function claimProject(
+    projectId: string,
+    accountId: string,
+  ): Promise<StarProject> {
+    validateIdentifier(projectId);
+    validateIdentifier(accountId);
+    return transaction(
+      [...projectStores, 'accounts'],
+      'readwrite',
+      async (tx) => {
+        const source = await loadProject(tx, projectId);
+        const account = await result<PlatformAccount | undefined>(
+          tx.objectStore('accounts').get(accountId),
+        );
+        if (
+          !account ||
+          source.scope.kind === 'platform-account' ||
+          source.repository.platform !== account.platform
+        )
+          throw new ApplicationError('unconfirmed');
+        const scopeKey = scopeIdentity({
+          kind: 'platform-account',
+          accountId,
+          login: account.login,
+        });
+        const repositories = tx.objectStore('repositories');
+        const [stableMatches, urlMatches] = await Promise.all([
+          source.repository.stableId === null
+            ? Promise.resolve([] as StoredRepository[])
+            : result<StoredRepository[]>(
+                repositories
+                  .index('scope-stable-id')
+                  .getAll([
+                    account.platform,
+                    scopeKey,
+                    source.repository.stableId,
+                  ]),
+              ),
+          result<StoredRepository[]>(
+            repositories
+              .index('scope-url')
+              .getAll([account.platform, scopeKey, source.repository.url]),
+          ),
+        ]);
+        if (stableMatches.length > 1 || urlMatches.length > 1)
+          throw new ApplicationError('conflict');
+        const stableMatch = stableMatches[0];
+        const urlMatch = urlMatches[0];
+        if (stableMatch && urlMatch && stableMatch.id !== urlMatch.id)
+          throw new ApplicationError('conflict');
+        const targetRepository = stableMatch ?? urlMatch;
+        if (
+          !targetRepository ||
+          (source.repository.stableId !== null &&
+            targetRepository.stableId !== null &&
+            source.repository.stableId !== targetRepository.stableId)
+        )
+          throw new ApplicationError('unconfirmed');
+        const target = await loadProject(tx, targetRepository.id);
+        if (target.starState !== 'api-confirmed')
+          throw new ApplicationError('unconfirmed');
+        const note =
+          source.record.note &&
+          target.record.note &&
+          source.record.note !== target.record.note
+            ? null
+            : source.record.note || target.record.note;
+        const explanation =
+          source.record.explanation &&
+          target.record.explanation &&
+          source.record.explanation !== target.record.explanation
+            ? null
+            : source.record.explanation || target.record.explanation;
+        if (note === null || explanation === null)
+          throw new ApplicationError('conflict');
+        const tags = [
+          ...new Set([...target.record.tags, ...source.record.tags]),
+        ];
+        if (tags.length > 50) throw new ApplicationError('conflict');
+        await result(
+          tx.objectStore('records').put({
+            id: target.id,
+            note,
+            explanation,
+            tags,
+            revision: target.record.revision + 1,
+            updatedAt: new Date().toISOString(),
+          } satisfies StoredRecord),
+        );
+        tx.objectStore('projects').delete(projectId);
+        tx.objectStore('repositories').delete(projectId);
+        tx.objectStore('records').delete(projectId);
+        return loadProject(tx, target.id);
+      },
+    );
+  }
+
   return {
     async snapshot(): Promise<AppSnapshot> {
       return transaction(
-        [...projectStores, 'settings'],
+        [...projectStores, 'settings', 'accounts', 'syncs'],
         'readonly',
         async (tx) => {
-          const [projects, repositories, records, preferences] =
-            await Promise.all([
-              result<StoredProject[]>(tx.objectStore('projects').getAll()),
-              result<StoredRepository[]>(
-                tx.objectStore('repositories').getAll(),
-              ),
-              result<StoredRecord[]>(tx.objectStore('records').getAll()),
-              loadPreferences(tx),
-            ]);
+          const [
+            projects,
+            repositories,
+            records,
+            preferences,
+            accounts,
+            syncs,
+          ] = await Promise.all([
+            result<StoredProject[]>(tx.objectStore('projects').getAll()),
+            result<StoredRepository[]>(tx.objectStore('repositories').getAll()),
+            result<StoredRecord[]>(tx.objectStore('records').getAll()),
+            loadPreferences(tx),
+            result<PlatformAccount[]>(tx.objectStore('accounts').getAll()),
+            result<StoredSyncState[]>(tx.objectStore('syncs').getAll()),
+          ]);
           const repositoryById = new Map(
             repositories.map((repository) => [repository.id, repository]),
           );
@@ -332,10 +1111,25 @@ export function createApplication(
               right.record.updatedAt.localeCompare(left.record.updatedAt) ||
               left.id.localeCompare(right.id),
           );
+          const syncValues = syncs.map(syncView);
+          const syncStatus =
+            accounts.length === 0
+              ? 'not-connected'
+              : syncValues.some((state) => state.status === 'syncing')
+                ? 'syncing'
+                : syncValues.some((state) => state.status === 'error')
+                  ? 'error'
+                  : syncValues.some((state) => state.incomplete)
+                    ? 'incomplete'
+                    : 'complete';
           return {
             projects: items,
             preferences,
-            syncStatus: 'not-connected',
+            accounts,
+            syncs: Object.fromEntries(
+              syncs.map((sync) => [sync.id, syncView(sync)]),
+            ),
+            syncStatus,
           };
         },
       );
@@ -346,8 +1140,7 @@ export function createApplication(
     async observe(input: PageObservation, unclaimedScopeId: string) {
       const observation = validated(observationSchema, input);
       const { platform } = normalizeRepositoryUrl(observation.url);
-      if (!unclaimedScopeId || unclaimedScopeId.length > 256)
-        throw new ApplicationError('invalid');
+      validateIdentifier(unclaimedScopeId);
       const scope: ProjectScope =
         observation.viewerLogin === null
           ? { kind: 'unclaimed', id: unclaimedScopeId }
@@ -365,6 +1158,7 @@ export function createApplication(
       );
     },
     async addProject(url: string) {
+      if (typeof url !== 'string') throw new ApplicationError('invalid');
       return saveObservation(
         {
           url,
@@ -388,7 +1182,15 @@ export function createApplication(
         );
       });
     },
+    connectAccount,
+    syncAccount,
+    disconnectAccount,
+    deleteAccountData,
+    claimProject,
     async close() {
+      closed = true;
+      for (const controller of activeSyncs.values()) controller.abort();
+      activeSyncs.clear();
       if (database) (await database).close();
       database = undefined;
     },

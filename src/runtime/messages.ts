@@ -1,6 +1,8 @@
 import type {
   AppSnapshot,
   PageObservation,
+  Platform,
+  PlatformAccount,
   Preferences,
   RecordFields,
 } from '../application/types';
@@ -24,11 +26,30 @@ export type AppRequest =
       expectedRevision: number;
     }
   | { type: 'clear-record'; projectId: string; expectedRevision: number }
-  | { type: 'set-preferences'; preferences: Preferences };
+  | { type: 'set-preferences'; preferences: Preferences }
+  | { type: 'connect-account'; platform: Platform; token: string }
+  | { type: 'sync-account'; accountId: string }
+  | { type: 'disconnect-account'; accountId: string }
+  | { type: 'delete-account-data'; accountId: string }
+  | { type: 'claim-project'; projectId: string; accountId: string };
 
 export type RpcResult<T> =
   | { ok: true; value: T }
-  | { ok: false; code: 'invalid' | 'conflict' | 'storage' | 'forbidden' };
+  | {
+      ok: false;
+      code:
+        | 'invalid'
+        | 'conflict'
+        | 'storage'
+        | 'forbidden'
+        | 'network'
+        | 'rate-limited'
+        | 'unauthorized'
+        | 'permission'
+        | 'invalid-response'
+        | 'unsupported'
+        | 'unconfirmed';
+    };
 
 export interface ResponseValues {
   snapshot: AppSnapshot;
@@ -40,6 +61,11 @@ export interface ResponseValues {
   'save-record': null;
   'clear-record': null;
   'set-preferences': null;
+  'connect-account': PlatformAccount;
+  'sync-account': null;
+  'disconnect-account': null;
+  'delete-account-data': null;
+  'claim-project': { projectId: string };
 }
 
 export async function request<T extends AppRequest>(

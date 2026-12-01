@@ -273,7 +273,8 @@ describe('Star Management Application', () => {
       expect(local.starredAt).toBeNull();
       expect(local.record.revision).toBe(0);
       expect(snapshot.preferences).toEqual(preferences);
-      expect(snapshot.syncStatus).toBe('not-connected');
+      expect(snapshot.accounts).toEqual([]);
+      expect(snapshot.syncs).toEqual({});
     },
   );
 
@@ -675,7 +676,8 @@ describe('Star Management Application', () => {
       theme: 'dark',
       pageEnhancements: { github: true, gitee: false },
     });
-    expect(migrated.syncStatus).toBe('not-connected');
+    expect(migrated.accounts).toEqual([]);
+    expect(migrated.syncs).toEqual({});
     expect(migrated.projects).toHaveLength(3);
     for (const { id, ...record } of records) {
       expect(
@@ -733,7 +735,7 @@ describe('Star Management Application', () => {
       reopened.projects.find((project) => project.id === ids[0])?.record,
     ).toEqual(renamed.record);
     expect(reopened.preferences).toEqual(migrated.preferences);
-    const db = await databaseResult(indexedDB.open(name, 2));
+    const db = await databaseResult(indexedDB.open(name, 3));
     try {
       const setting = await databaseResult(
         db

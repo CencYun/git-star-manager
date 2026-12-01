@@ -540,6 +540,9 @@ test('popup orders only explicitly dated confirmed Stars and does not treat repo
   });
   const popup = await context.newPage();
   await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+  await expect(
+    popup.getByRole('status', { name: 'Sync status', exact: true }),
+  ).toHaveText(/No accounts connected/);
   const knownStars = popup.getByRole('region', {
     name: 'Recently starred · known times only',
     exact: true,

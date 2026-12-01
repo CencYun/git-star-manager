@@ -2,9 +2,15 @@ import type { ApplicationClient } from '../application/client';
 import type {
   AppSnapshot,
   PageContext,
+  Platform,
   StarManagementApplication,
 } from '../application/types';
 import { CHANGED, PAGE_CONTEXT, request } from './messages';
+
+const apiOrigins: Record<Platform, string> = {
+  github: 'https://api.github.com/*',
+  gitee: 'https://gitee.com/*',
+};
 
 const extension = typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id);
 let localApplication: Promise<StarManagementApplication> | undefined;
@@ -82,6 +88,46 @@ export const applicationClient: ApplicationClient = {
       },
     });
     return true;
+  },
+  async connectAccount(platform, token) {
+    const permission = extension
+      ? chrome.permissions.request({ origins: [apiOrigins[platform]] })
+      : Promise.resolve(false);
+    if (!(await permission)) throw new Error('permission');
+    const account = extension
+      ? await request({ type: 'connect-account', platform, token })
+      : await (await local()).connectAccount(platform, token);
+    await refresh();
+    return account;
+  },
+  async syncAccount(accountId) {
+    const account = snapshot?.accounts.find((item) => item.id === accountId);
+    if (!account) throw new Error('invalid');
+    const permission = extension
+      ? chrome.permissions.request({ origins: [apiOrigins[account.platform]] })
+      : Promise.resolve(false);
+    if (!(await permission)) throw new Error('permission');
+    if (extension) await request({ type: 'sync-account', accountId });
+    else await (await local()).syncAccount(accountId);
+    await refresh();
+  },
+  async disconnectAccount(accountId) {
+    if (extension) await request({ type: 'disconnect-account', accountId });
+    else await (await local()).disconnectAccount(accountId);
+    await refresh();
+  },
+  async deleteAccountData(accountId) {
+    if (extension) await request({ type: 'delete-account-data', accountId });
+    else await (await local()).deleteAccountData(accountId);
+    await refresh();
+  },
+  async claimProject(projectId, accountId) {
+    const result = extension
+      ? (await request({ type: 'claim-project', projectId, accountId }))
+          .projectId
+      : (await (await local()).claimProject(projectId, accountId)).id;
+    await refresh();
+    return result;
   },
   async getCurrentProject(): Promise<PageContext> {
     if (!extension) return { projectId: null, reason: 'unsupported' };

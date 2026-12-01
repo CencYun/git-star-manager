@@ -133,6 +133,64 @@ export const en = {
   syncStatus: 'Sync status',
   syncNotConnected:
     'No accounts connected · records are local only. Platform sync is not available.',
+  accountsTitle: 'Platform accounts',
+  accountsHelp:
+    'Connect each GitHub or Gitee account separately. Tokens stay in protected extension storage and are never sent to page scripts, exports, or logs.',
+  tokenPlaceholder: 'Paste a local access token',
+  connect: 'Connect account',
+  connecting: 'Connecting…',
+  connected: 'Connected',
+  disconnected: 'Disconnected',
+  syncNow: 'Sync now',
+  syncing: 'Syncing…',
+  disconnect: 'Disconnect',
+  deleteAccountData: 'Delete local account data',
+  deleteAccountDataConfirm:
+    'Delete this account’s local Star projects and management records? Disconnecting alone keeps them. Other platform accounts are not affected.',
+  accountSyncComplete: 'Complete',
+  accountSyncIncomplete: 'Result may be incomplete',
+  accountSyncError: 'Sync failed; last successful data is retained',
+  accountSyncUnsupported:
+    'Official Star listing is unavailable for this platform',
+  accountReadCount: 'read',
+  apiConfirmed: 'API-confirmed Star',
+  permissionRequired: 'Platform API access was not granted.',
+  accountSyncIdle: 'Not synced',
+  accountSyncPage: 'Page',
+  accountLastSuccessful: 'Last successful sync',
+  syncErrorNetwork: 'Network error',
+  syncErrorRateLimited: 'Rate limited',
+  syncErrorUnauthorized: 'Token expired or invalid',
+  syncErrorPermission: 'Token lacks permission',
+  syncErrorInvalidResponse: 'Invalid platform response',
+  syncErrorConflict: 'Repository identity conflict; records were retained',
+  syncErrorUnsupported: 'This platform does not provide a Star-list API',
+  connectAccountFirst: 'Connect a matching platform account before claiming.',
+  claimAccount: 'Claim this record for a connected account',
+  claim: 'Claim record',
+  claiming: 'Claiming…',
+  claimHelp:
+    'A record can move only after this account’s API sync confirms the same repository. Conflicts keep both records unchanged.',
+  platformAccount: 'Platform account',
+  accountScopeDescription:
+    'This repository was confirmed by the connected platform account. Its personal record stays scoped to that account.',
+  metadataStableId: 'Platform repository ID',
+  metadataTopics: 'Topics',
+  metadataStarredAt: 'Starred at',
+  metadataUpdatedAt: 'Platform updated at',
+  metadataUrl: 'Canonical repository URL',
+  unknownValue: 'Unknown',
+  noTopics: 'No topics reported',
+  claimWaitSync:
+    'Sync this account and confirm the same repository before claiming.',
+  githubTokenHelp:
+    'Use a fine-grained token with only Starring: read. A classic token without extra scopes can read public Stars. No GitHub OAuth client is configured.',
+  giteeTokenHelp:
+    'A user_info-only token confirms Gitee identity. Official Star-list endpoints were retired on 2025-07-03, so Gitee Stars cannot be imported.',
+  claimConflict:
+    'The local record conflicts with the confirmed account record. Neither record was changed.',
+  claimUnconfirmed:
+    'This account has not confirmed the same Star repository. The local record was retained.',
 } as const;
 
 const zh: Record<keyof typeof en, string> = {
@@ -261,6 +319,60 @@ const zh: Record<keyof typeof en, string> = {
   noKnownStars: '暂无已确认的 Star 时间，不会推测未知时间。',
   syncStatus: '同步状态',
   syncNotConnected: '尚未连接账号 · 记录仅保存在本地，平台同步尚不可用。',
+  accountsTitle: '平台账号',
+  accountsHelp:
+    'GitHub 和 Gitee 账号分别连接。Token 保存在受保护的扩展存储中，不会发送给页面脚本、导出文件或日志。',
+  tokenPlaceholder: '粘贴本地访问 Token',
+  connect: '连接账号',
+  connecting: '正在连接…',
+  connected: '已连接',
+  disconnected: '已断开',
+  syncNow: '立即同步',
+  syncing: '正在同步…',
+  disconnect: '断开连接',
+  deleteAccountData: '删除该账号本地数据',
+  deleteAccountDataConfirm:
+    '确定删除该账号的本地 Star 项目和管理记录？仅断开连接会保留记录。其他平台账号不受影响。',
+  accountSyncComplete: '已完成',
+  accountSyncIncomplete: '结果可能不完整',
+  accountSyncError: '同步失败，已保留最后成功数据',
+  accountSyncUnsupported: '该平台官方不提供 Star 列表能力',
+  accountReadCount: '已读取',
+  apiConfirmed: 'API 已确认 Star',
+  permissionRequired: '未授予平台 API 访问权限。',
+  accountSyncIdle: '尚未同步',
+  accountSyncPage: '页',
+  accountLastSuccessful: '上次成功同步',
+  syncErrorNetwork: '网络错误',
+  syncErrorRateLimited: '请求受限',
+  syncErrorUnauthorized: 'Token 已失效或无效',
+  syncErrorPermission: 'Token 权限不足',
+  syncErrorInvalidResponse: '平台响应无效',
+  syncErrorConflict: '仓库身份冲突，已有记录已保留',
+  syncErrorUnsupported: '此平台未提供 Star 列表 API',
+  connectAccountFirst: '请先连接相同平台的账号，再认领记录。',
+  claimAccount: '将此记录认领到已连接账号',
+  claim: '认领记录',
+  claiming: '正在认领…',
+  claimHelp:
+    '只有该账号的 API 同步确认了同一仓库后，记录才会迁移。发生冲突时双方记录均保持不变。',
+  platformAccount: '平台账号',
+  accountScopeDescription:
+    '此仓库已由已连接的平台账号确认。个人管理记录仍独立归属于该账号。',
+  metadataStableId: '平台仓库 ID',
+  metadataTopics: 'Topics',
+  metadataStarredAt: 'Star 时间',
+  metadataUpdatedAt: '平台更新时间',
+  metadataUrl: '规范仓库 URL',
+  unknownValue: '未知',
+  noTopics: '平台未报告 Topics',
+  claimWaitSync: '请先同步该账号，并确认同一仓库后再认领。',
+  githubTokenHelp:
+    '建议使用仅含 Starring: read 权限的 Fine-grained Token。Classic Token 不额外申请 scope 时可读取公开 Star。扩展未配置 GitHub OAuth 客户端。',
+  giteeTokenHelp:
+    '仅需 user_info 权限的 Token 即可确认 Gitee 身份。官方 Star 列表接口已于 2025-07-03 停用，因此不能导入 Gitee Star。',
+  claimConflict: '本地记录与账号已确认的仓库记录冲突，双方记录均未修改。',
+  claimUnconfirmed: '该账号尚未确认相同的 Star 仓库，本地记录已保留。',
 };
 
 export type TranslationKey = keyof typeof en;
@@ -282,6 +394,20 @@ export function errorKey(error: unknown): TranslationKey {
       return 'forbiddenError';
     case 'storage':
       return 'storageError';
+    case 'permission':
+      return 'permissionRequired';
+    case 'network':
+      return 'syncErrorNetwork';
+    case 'rate-limited':
+      return 'syncErrorRateLimited';
+    case 'unauthorized':
+      return 'syncErrorUnauthorized';
+    case 'invalid-response':
+      return 'syncErrorInvalidResponse';
+    case 'unsupported':
+      return 'syncErrorUnsupported';
+    case 'unconfirmed':
+      return 'claimUnconfirmed';
     default:
       return 'unknownError';
   }

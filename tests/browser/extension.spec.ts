@@ -257,3 +257,35 @@ test('two editors preserve a stale draft and require explicit comparison before 
     second.getByRole('textbox', { name: 'Note', exact: true }),
   ).toHaveValue('My preserved draft');
 });
+
+test('manager explains independent platform-token sync capabilities without exposing tokens', async ({
+  context,
+  extensionId,
+}) => {
+  const manager = await context.newPage();
+  await manager.goto(`chrome-extension://${extensionId}/manager.html`);
+  await manager.getByLabel(/语言|Language/).selectOption('en');
+
+  const accounts = manager.getByRole('region', { name: 'Platform accounts' });
+  await expect(accounts).toBeVisible();
+  await expect(
+    accounts.getByLabel(/GitHub.*Paste a local access token/),
+  ).toHaveAttribute('type', 'password');
+  await expect(accounts.getByText(/Starring: read/)).toBeVisible();
+  await expect(
+    accounts.getByText(/No GitHub OAuth client is configured/),
+  ).toBeVisible();
+  await expect(
+    accounts.getByText(/Gitee Stars cannot be imported/),
+  ).toBeVisible();
+  await expect(
+    accounts.getByRole('button', { name: 'Connect account' }),
+  ).toHaveCount(2);
+  await expect(
+    accounts.getByRole('button', { name: 'Connect account' }).first(),
+  ).toBeDisabled();
+  await expect(
+    accounts.getByRole('button', { name: 'Connect account' }).last(),
+  ).toBeDisabled();
+  await expect(accounts).not.toContainText('ghp_');
+});

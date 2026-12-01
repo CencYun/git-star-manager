@@ -2,6 +2,7 @@ import type {
   AppSnapshot,
   PageContext,
   Platform,
+  PlatformAccount,
   Preferences,
   RecordFields,
 } from './types';
@@ -20,6 +21,11 @@ export interface ApplicationClient {
   clearRecord(id: string, expectedRevision: number): Promise<void>;
   setPreferences(preferences: Preferences): Promise<void>;
   setPageEnhancement(platform: Platform, enabled: boolean): Promise<boolean>;
+  connectAccount(platform: Platform, token: string): Promise<PlatformAccount>;
+  syncAccount(accountId: string): Promise<void>;
+  disconnectAccount(accountId: string): Promise<void>;
+  deleteAccountData(accountId: string): Promise<void>;
+  claimProject(projectId: string, accountId: string): Promise<string>;
   getCurrentProject(): Promise<PageContext>;
   openManager(projectId?: string): Promise<void>;
 }
