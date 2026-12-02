@@ -285,6 +285,261 @@ describe('official GitHub Star adapter', () => {
       ),
     ).rejects.toMatchObject({ code: 'cancelled', message: 'cancelled' });
   });
+  it.each([
+    { status: 204, expected: 'starred' },
+    { status: 404, expected: 'not-starred' },
+  ])(
+    'checks explicit Star status $status only for the same accessible repository',
+    async ({ status, expected }) => {
+      const fetcher = vi.fn<typeof fetch>(async (input) =>
+        String(input).includes('/user/starred/')
+          ? new Response(null, { status })
+          : response(githubStar().repo),
+      );
+      const check = createPlatformAdapters(fetcher).github.checkRepository;
+      if (!check) throw new Error('Missing repository state check');
+      await expect(
+        check(
+          'fixture-token',
+          {
+            platform: 'github',
+            url: 'https://github.com/octo/widgets',
+            owner: 'octo',
+            name: 'widgets',
+            stableId: '123',
+            platformDescription: null,
+            topics: null,
+            updatedAt: null,
+          },
+          new AbortController().signal,
+        ),
+      ).resolves.toMatchObject({
+        status: expected,
+        repository: { stableId: '123', url: 'https://github.com/octo/widgets' },
+      });
+    },
+  );
+
+  it('does not interpret a repository 404 as cancellation or invent a deletion reason', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      response({ message: 'Not Found' }, undefined, 404),
+    );
+    const check = createPlatformAdapters(fetcher).github.checkRepository;
+    if (!check) throw new Error('Missing repository state check');
+    await expect(
+      check(
+        'fixture-token',
+        {
+          platform: 'github',
+          url: 'https://github.com/octo/widgets',
+          owner: 'octo',
+          name: 'widgets',
+          stableId: '123',
+          platformDescription: null,
+          topics: null,
+          updatedAt: null,
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual({ status: 'inaccessible', repository: null });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('retains uncertainty if repository access disappears during a negative Star check', async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response(githubStar().repo))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    const check = createPlatformAdapters(fetcher).github.checkRepository;
+    if (!check) throw new Error('Missing repository state check');
+    await expect(
+      check(
+        'fixture-token',
+        {
+          platform: 'github',
+          url: 'https://github.com/octo/widgets',
+          owner: 'octo',
+          name: 'widgets',
+          stableId: '123',
+          platformDescription: null,
+          topics: null,
+          updatedAt: null,
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toEqual({ status: 'inaccessible', repository: null });
+  });
+
+  it.each([
+    { status: 401, code: 'unauthorized' },
+    { status: 403, code: 'permission' },
+    { status: 429, code: 'rate-limited' },
+    { status: 500, code: 'network' },
+    { status: 200, code: 'invalid-response' },
+  ])(
+    'does not convert a failed or malformed Star check ($status) into cancellation',
+    async ({ status, code }) => {
+      const fetcher = vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(response(githubStar().repo))
+        .mockResolvedValueOnce(response({}, undefined, status));
+      const check = createPlatformAdapters(fetcher).github.checkRepository;
+      if (!check) throw new Error('Missing repository state check');
+      await expect(
+        check(
+          'fixture-token',
+          {
+            platform: 'github',
+            url: 'https://github.com/octo/widgets',
+            owner: 'octo',
+            name: 'widgets',
+            stableId: '123',
+            platformDescription: null,
+            topics: null,
+            updatedAt: null,
+          },
+          new AbortController().signal,
+        ),
+      ).rejects.toMatchObject({ code });
+    },
+  );
+
+  it('rejects a reused URL whose repository ID differs before checking its Star state', async () => {
+    const fetcher = vi.fn<typeof fetch>(async () =>
+      response(githubStar({ id: 456 }).repo),
+    );
+    const check = createPlatformAdapters(fetcher).github.checkRepository;
+    if (!check) throw new Error('Missing repository state check');
+    await expect(
+      check(
+        'fixture-token',
+        {
+          platform: 'github',
+          url: 'https://github.com/octo/widgets',
+          owner: 'octo',
+          name: 'widgets',
+          stableId: '123',
+          platformDescription: null,
+          topics: null,
+          updatedAt: null,
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid-response' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('resolves a renamed historical repository by stable ID and checks its canonical address', async () => {
+    const urls: string[] = [];
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      urls.push(url);
+      return url.includes('/user/starred/')
+        ? new Response(null, { status: 404 })
+        : response(
+            githubStar({ owner: { login: 'transferred' }, name: 'renamed' })
+              .repo,
+          );
+    });
+    const check = createPlatformAdapters(fetcher).github.checkRepository;
+    if (!check) throw new Error('Missing repository state check');
+    await expect(
+      check(
+        'fixture-token',
+        {
+          platform: 'github',
+          stableId: '123',
+          url: 'https://github.com/octo/widgets',
+          owner: 'octo',
+          name: 'widgets',
+          platformDescription: null,
+          topics: null,
+          updatedAt: null,
+        },
+        new AbortController().signal,
+      ),
+    ).resolves.toMatchObject({
+      status: 'not-starred',
+      repository: {
+        stableId: '123',
+        owner: 'transferred',
+        name: 'renamed',
+        url: 'https://github.com/transferred/renamed',
+      },
+    });
+    expect(urls).toEqual([
+      'https://api.github.com/repositories/123',
+      'https://api.github.com/user/starred/transferred/renamed',
+      'https://api.github.com/repositories/123',
+    ]);
+    for (const [, options] of fetcher.mock.calls)
+      expect(options?.redirect).toBe('error');
+  });
+
+  it('does not infer cancellation if the canonical address changes during a negative Star check', async () => {
+    const fetcher = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(response(githubStar().repo))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(
+        response(githubStar({ owner: { login: 'transferred' } }).repo),
+      );
+    const check = createPlatformAdapters(fetcher).github.checkRepository;
+    if (!check) throw new Error('Missing repository state check');
+    await expect(
+      check(
+        'fixture-token',
+        {
+          platform: 'github',
+          stableId: '123',
+          url: 'https://github.com/octo/widgets',
+          owner: 'octo',
+          name: 'widgets',
+          platformDescription: null,
+          topics: null,
+          updatedAt: null,
+        },
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid-response' });
+  });
+
+  it('rejects external redirects and malformed stable IDs without forwarding the token', async () => {
+    const fetcher = vi.fn<typeof fetch>(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: 'https://untrusted.invalid/repository' },
+        }),
+    );
+    const check = createPlatformAdapters(fetcher).github.checkRepository;
+    if (!check) throw new Error('Missing repository state check');
+    const repository = {
+      platform: 'github' as const,
+      stableId: '123',
+      url: 'https://github.com/octo/widgets',
+      owner: 'octo',
+      name: 'widgets',
+      platformDescription: null,
+      topics: null,
+      updatedAt: null,
+    };
+    await expect(
+      check('fixture-token', repository, new AbortController().signal),
+    ).rejects.toMatchObject({ code: 'invalid-response' });
+    await expect(
+      check(
+        'fixture-token',
+        { ...repository, stableId: '../untrusted' },
+        new AbortController().signal,
+      ),
+    ).rejects.toMatchObject({ code: 'invalid-response' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0]?.[0]).toBe(
+      'https://api.github.com/repositories/123',
+    );
+    expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe('error');
+  });
 });
 
 describe('official Gitee identity adapter', () => {

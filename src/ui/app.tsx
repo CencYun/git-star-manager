@@ -7,7 +7,12 @@ import {
   useState,
   type FormEvent,
 } from 'react';
-import type { PageContext, Platform, StarProject } from '../application/types';
+import type {
+  AppSnapshot,
+  PageContext,
+  Platform,
+  StarProject,
+} from '../application/types';
 import { applicationClient } from '../runtime/client';
 import { errorKey, type TranslationKey } from './i18n';
 import { Button, Header, Loading, Notice, PrivacyFooter } from './primitives';
@@ -118,6 +123,121 @@ function PageEnhancementControls() {
   );
 }
 
+function useSyncClock(syncs: AppSnapshot['syncs'] | undefined) {
+  const [expired, setExpired] = useState(0);
+  useEffect(() => {
+    const now = Date.now();
+    const leases = Object.values(syncs ?? {})
+      .filter((state) => state.status === 'syncing')
+      .map((state) => Date.parse(state.leaseUntil ?? ''))
+      .filter((until) => until > now);
+    if (!leases.length) return;
+    // Repaint a stalled worker's lease expiry, never drive background sync here.
+    const timer = window.setTimeout(
+      () => setExpired((value) => value + 1),
+      Math.min(Math.min(...leases) - now + 1, 2_147_483_647),
+    );
+    return () => window.clearTimeout(timer);
+  }, [syncs, expired]);
+  return Date.now();
+}
+
+function SyncScheduleControls() {
+  const { snapshot, t, preferences } = useUI();
+  const schedule = snapshot?.syncSchedule;
+  const [enabled, setEnabled] = useState(schedule?.enabled ?? false);
+  const [interval, setInterval] = useState(
+    String(schedule?.intervalMinutes ?? 30),
+  );
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<TranslationKey | null>(null);
+  useEffect(() => {
+    setEnabled(schedule?.enabled ?? false);
+    setInterval(String(schedule?.intervalMinutes ?? 30));
+  }, [schedule?.enabled, schedule?.intervalMinutes]);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    const minutes = enabled
+      ? Number(interval)
+      : (schedule?.intervalMinutes ?? 30);
+    if (!Number.isInteger(minutes) || minutes < 1 || minutes > 1440) {
+      setError('scheduleInvalid');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await applicationClient.setSyncSchedule({
+        enabled,
+        intervalMinutes: minutes,
+      });
+    } catch (cause) {
+      setError(errorKey(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="sm-accounts" aria-labelledby="schedule-title">
+      <h2 id="schedule-title">{t.scheduleTitle}</h2>
+      <p className="sm-help">{t.scheduleHelp}</p>
+      <form
+        className="sm-claim-controls"
+        onSubmit={(event) => void save(event)}
+      >
+        <label>
+          {t.scheduleEnabled}
+          <select
+            value={String(enabled)}
+            disabled={busy}
+            onChange={(event) => setEnabled(event.target.value === 'true')}
+          >
+            <option value="false">{t.scheduleOff}</option>
+            <option value="true">{t.scheduleOn}</option>
+          </select>
+        </label>
+        <label>
+          {t.scheduleInterval}
+          <input
+            type="number"
+            min={1}
+            max={1440}
+            step={1}
+            required
+            value={interval}
+            disabled={busy || !enabled}
+            onChange={(event) => setInterval(event.target.value)}
+          />
+        </label>
+        <Button type="submit" disabled={busy}>
+          {busy ? t.saving : t.scheduleSave}
+        </Button>
+      </form>
+      <p className="sm-help" role="status" aria-label={t.scheduleStatus}>
+        {!schedule?.enabled ? (
+          t.scheduleDisabled
+        ) : schedule.nextRunAt &&
+          Number.isFinite(Date.parse(schedule.nextRunAt)) ? (
+          <>
+            {t.scheduleNext}:{' '}
+            <time dateTime={schedule.nextRunAt}>
+              {new Intl.DateTimeFormat(preferences.locale, {
+                dateStyle: 'medium',
+                timeStyle: 'short',
+              }).format(new Date(schedule.nextRunAt))}
+            </time>
+          </>
+        ) : (
+          t.scheduleWaiting
+        )}
+      </p>
+      {error && <Notice danger>{t[error]}</Notice>}
+    </section>
+  );
+}
+
 function AccountSyncControls() {
   const { snapshot, t, preferences } = useUI();
   const { confirm, confirmation } = useConfirmation();
@@ -127,6 +247,7 @@ function AccountSyncControls() {
   });
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<TranslationKey | null>(null);
+  const now = useSyncClock(snapshot?.syncs);
 
   async function connect(platform: Platform) {
     const token = tokens[platform].trim();
@@ -168,7 +289,9 @@ function AccountSyncControls() {
     const state = snapshot?.syncs[accountId];
     switch (state?.status) {
       case 'syncing':
-        return t.syncing;
+        return Date.parse(state.leaseUntil ?? '') > now
+          ? t.syncing
+          : t.syncRecoverable;
       case 'complete':
         return t.accountSyncComplete;
       case 'error':
@@ -385,15 +508,28 @@ export function Manager() {
     new URLSearchParams(window.location.search).get('project'),
   );
   const [status, setStatus] = useState(false);
+  const [filter, setFilter] = useState<'active' | 'cancelled' | 'all'>(
+    'active',
+  );
   const editor = useRef<EditorHandle>(null);
   const projects = snapshot?.projects ?? [];
+  const visibleProjects = projects.filter(
+    (item) =>
+      filter === 'all' ||
+      (filter === 'cancelled'
+        ? item.starState === 'not-starred'
+        : item.starState !== 'not-starred'),
+  );
   const project =
     projects.find((item) => item.id === selection) ??
-    (selection === null ? projects[0] : undefined);
-  const firstProjectId = projects[0]?.id;
+    (selection === null ? visibleProjects[0] : undefined);
+  const firstProjectId = visibleProjects[0]?.id;
   useEffect(() => {
     if (selection === null && firstProjectId) setSelection(firstProjectId);
   }, [selection, firstProjectId]);
+  useEffect(() => {
+    void applicationClient.syncOnOpen().catch(() => undefined);
+  }, []);
   async function select(id: string) {
     if (
       id === project?.id ||
@@ -406,6 +542,26 @@ export function Manager() {
       window.history.replaceState(null, '', url);
       setStatus(false);
     }
+  }
+  async function changeFilter(next: typeof filter) {
+    if (next === filter) return;
+    const matches = projects.filter(
+      (item) =>
+        next === 'all' ||
+        (next === 'cancelled'
+          ? item.starState === 'not-starred'
+          : item.starState !== 'not-starred'),
+    );
+    if (project && !matches.some((item) => item.id === project.id)) {
+      if (editor.current && !(await editor.current.canLeave())) return;
+      const nextId = matches[0]?.id ?? null;
+      setSelection(nextId);
+      const url = new URL(window.location.href);
+      if (nextId) url.searchParams.set('project', nextId);
+      else url.searchParams.delete('project');
+      window.history.replaceState(null, '', url);
+    }
+    setFilter(next);
   }
   async function refreshList() {
     await refresh();
@@ -439,6 +595,7 @@ export function Manager() {
         </div>
         {snapshot && <PageEnhancementControls />}
         {snapshot && <AccountSyncControls />}
+        {snapshot && <SyncScheduleControls />}
         {error && (
           <Notice danger>
             {t[error]}
@@ -460,12 +617,25 @@ export function Manager() {
               <div className="sm-list-heading">
                 <h2>{t.library}</h2>
                 <span className="sm-count">
-                  {projects.length} {t.projects}
+                  {visibleProjects.length} {t.projects}
                 </span>
               </div>
-              {projects.length ? (
+              <label className="sm-library-filter">
+                {t.libraryFilter}
+                <select
+                  value={filter}
+                  onChange={(event) =>
+                    void changeFilter(event.target.value as typeof filter)
+                  }
+                >
+                  <option value="active">{t.filterActive}</option>
+                  <option value="cancelled">{t.filterCancelled}</option>
+                  <option value="all">{t.filterAll}</option>
+                </select>
+              </label>
+              {visibleProjects.length ? (
                 <ul className="sm-project-list">
-                  {projects.map((item) => (
+                  {visibleProjects.map((item) => (
                     <li key={item.id}>
                       <button
                         className={`sm-project-choice ${project?.id === item.id ? 'is-selected' : ''}`}
@@ -513,12 +683,18 @@ export function Manager() {
               ) : (
                 <div className="sm-sidebar-empty">
                   <FolderOpen aria-hidden="true" size={26} />
-                  <span>{t.emptyAlternative}</span>
+                  <span>
+                    {projects.length ? t.noFilterMatches : t.emptyAlternative}
+                  </span>
                 </div>
               )}
               <AddProject onAdd={select} />
             </aside>
             <section className="sm-detail-panel">
+              {project &&
+                !visibleProjects.some((item) => item.id === project.id) && (
+                  <Notice>{t.hiddenSelectedProject}</Notice>
+                )}
               {project ? (
                 <ProjectEditor
                   key={project.id}
@@ -563,6 +739,7 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
   const [opening, setOpening] = useState(false);
   const [recentSelection, setRecentSelection] = useState<string | null>(null);
   const editor = useRef<EditorHandle>(null);
+  const now = useSyncClock(snapshot?.syncs);
   const query = new URLSearchParams(window.location.search);
   const requestedId = query.get('project');
   const requestedOrigin = query.get('parentOrigin');
@@ -578,7 +755,10 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
   const recentModified = useMemo(
     () =>
       (snapshot?.projects ?? [])
-        .filter((item) => item.record.revision > 0)
+        .filter(
+          (item) =>
+            item.record.revision > 0 && item.starState !== 'not-starred',
+        )
         .sort(
           (a, b) =>
             Date.parse(b.record.updatedAt) - Date.parse(a.record.updatedAt),
@@ -671,7 +851,12 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
   const waiting = !snapshot || contextLoading;
   const syncStatusText = {
     'not-connected': t.syncNotConnected,
-    syncing: t.syncing,
+    syncing: Object.values(snapshot?.syncs ?? {}).some(
+      (state) =>
+        state.status === 'syncing' && Date.parse(state.leaseUntil ?? '') > now,
+    )
+      ? t.syncing
+      : t.syncRecoverable,
     complete: t.accountSyncComplete,
     incomplete: t.accountSyncIncomplete,
     error: t.accountSyncError,

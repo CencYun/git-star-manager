@@ -12,12 +12,15 @@ import type {
   Repository,
   StarManagementApplication,
   StarProject,
+  SyncSchedule,
+  SyncScheduleInput,
 } from './types';
 import type {
   ApplicationDependencies,
   PlatformIdentity,
   PlatformRepository,
   StarredPage,
+  RepositoryCheckResult,
 } from './platform-sync';
 import { PlatformAdapterError } from './platform-sync';
 import {
@@ -33,6 +36,8 @@ interface StoredProject {
   scope: ProjectScope;
   starState: StarProject['starState'];
   starredAt: string | null;
+  availability?: StarProject['availability'];
+  lastCheckedAt?: string | null;
   syncGeneration?: number;
 }
 interface StoredRepository extends Repository {
@@ -47,10 +52,16 @@ interface StoredSyncState extends AccountSyncState {
   cursor: string | null;
   generation: number;
   runId?: string | null;
+  leaseOwner?: string | null;
+  leaseUntil?: string | null;
+  reconciliationIncomplete?: boolean;
+  reconciling?: boolean;
 }
 const projectStores = ['projects', 'repositories', 'records'];
 // Credentials live outside IndexedDB, so serialize their changes across app instances.
 const credentialWrites = new Map<string, Promise<unknown>>();
+const DEFAULT_SYNC_INTERVAL_MINUTES = 30;
+const SYNC_LEASE_MS = 5 * 60 * 1000;
 
 const defaultPreferences: Preferences = {
   locale: 'zh-CN',
@@ -68,6 +79,41 @@ async function loadPreferences(tx: IDBTransaction): Promise<Preferences> {
       pageEnhancements: { ...defaultPreferences.pageEnhancements },
     }
   );
+}
+function defaultSyncSchedule(): SyncSchedule {
+  return {
+    enabled: false,
+    intervalMinutes: DEFAULT_SYNC_INTERVAL_MINUTES,
+    nextRunAt: null,
+    lastRunAt: null,
+  };
+}
+
+function isSyncSchedule(value: unknown): value is SyncSchedule {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Record<string, unknown>;
+  return (
+    typeof candidate.enabled === 'boolean' &&
+    typeof candidate.intervalMinutes === 'number' &&
+    Number.isSafeInteger(candidate.intervalMinutes) &&
+    candidate.intervalMinutes >= 1 &&
+    candidate.intervalMinutes <= 1440 &&
+    (candidate.nextRunAt === null ||
+      (typeof candidate.nextRunAt === 'string' &&
+        Number.isFinite(Date.parse(candidate.nextRunAt)))) &&
+    (candidate.lastRunAt === null ||
+      (typeof candidate.lastRunAt === 'string' &&
+        Number.isFinite(Date.parse(candidate.lastRunAt))))
+  );
+}
+
+async function loadSyncSchedule(tx: IDBTransaction): Promise<SyncSchedule> {
+  const setting = await result<{ id: string; value: unknown } | undefined>(
+    tx.objectStore('settings').get('sync-schedule'),
+  );
+  return isSyncSchedule(setting?.value)
+    ? { ...setting.value }
+    : defaultSyncSchedule();
 }
 
 function result<T>(request: IDBRequest<T>): Promise<T> {
@@ -179,6 +225,8 @@ function projectView(
   void syncGeneration;
   return {
     ...membership,
+    availability: project.availability ?? 'unknown',
+    lastCheckedAt: project.lastCheckedAt ?? null,
     repository: {
       ...metadata,
       topics: repository.topics ?? null,
@@ -209,6 +257,7 @@ function syncView(sync: StoredSyncState): AccountSyncState {
     lastSuccessfulAt: sync.lastSuccessfulAt,
     error: sync.error,
     incomplete: sync.incomplete,
+    leaseUntil: sync.leaseUntil ?? null,
   };
 }
 
@@ -219,11 +268,19 @@ export function createApplication(
 ): StarManagementApplication {
   let database: Promise<IDBDatabase> | undefined;
   let closed = false;
+  const instanceId = crypto.randomUUID();
+  const clock = dependencies.clock ?? { now: () => new Date() };
+  const nowIso = () => clock.now().toISOString();
+  const afterMinutes = (value: string, minutes: number) =>
+    new Date(Date.parse(value) + minutes * 60 * 1000).toISOString();
+  const leaseUntil = (value = nowIso()) =>
+    new Date(Date.parse(value) + SYNC_LEASE_MS).toISOString();
   const getDatabase = () => {
     if (closed) throw new ApplicationError('storage');
     return (database ??= openDatabase(databaseName));
   };
   const activeSyncs = new Map<string, AbortController>();
+  const activeSyncRuns = new Map<string, Promise<void>>();
 
   function changeCredentials<T>(work: () => Promise<T>): Promise<T> {
     const operation = (credentialWrites.get(databaseName) ?? Promise.resolve())
@@ -242,6 +299,7 @@ export function createApplication(
   function stopSync(accountId: string) {
     activeSyncs.get(accountId)?.abort();
     activeSyncs.delete(accountId);
+    activeSyncRuns.delete(accountId);
   }
 
   async function transaction<T>(
@@ -352,6 +410,10 @@ export function createApplication(
                 ? null
                 : (existing?.starredAt ?? null))),
       };
+      const previousUrls =
+        previous && previous.url !== normalized.url
+          ? [...new Set([...(previous.previousUrls ?? []), previous.url])]
+          : previous?.previousUrls;
       const repository: StoredRepository =
         existing?.syncGeneration !== undefined && previous
           ? previous
@@ -366,6 +428,7 @@ export function createApplication(
                 null,
               topics: previous?.topics ?? null,
               updatedAt: previous?.updatedAt ?? null,
+              ...(previousUrls?.length ? { previousUrls } : {}),
             };
       tx.objectStore('projects').put(project);
       tx.objectStore('repositories').put(repository);
@@ -376,7 +439,7 @@ export function createApplication(
           explanation: '',
           tags: [],
           revision: 0,
-          updatedAt: new Date().toISOString(),
+          updatedAt: nowIso(),
         };
         tx.objectStore('records').add(record);
       }
@@ -402,7 +465,7 @@ export function createApplication(
         explanation: fields.explanation,
         tags: [...new Set(fields.tags.filter(Boolean))],
         revision: expectedRevision + 1,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso(),
       };
       await result(tx.objectStore('records').put(record));
       return loadProject(tx, id);
@@ -421,6 +484,8 @@ export function createApplication(
       lastSuccessfulAt: null,
       error: null,
       incomplete: true,
+      leaseOwner: null,
+      leaseUntil: null,
     };
   }
 
@@ -490,19 +555,21 @@ export function createApplication(
           .getAll([account.platform, scopeKey, normalized.url]),
       ),
     ]);
-    if (stableMatches.length > 1 || urlMatches.length > 1)
-      throw new ApplicationError('conflict');
+    if (stableMatches.length > 1) throw new ApplicationError('conflict');
     const stableMatch = stableMatches[0];
-    const urlMatch = urlMatches[0];
-    if (
-      (stableMatch && urlMatch && stableMatch.id !== urlMatch.id) ||
-      (urlMatch &&
-        input.stableId !== null &&
-        urlMatch.stableId !== null &&
-        urlMatch.stableId !== input.stableId)
-    )
+    const compatibleUrls = urlMatches.filter(
+      (repository) =>
+        repository.stableId === null ||
+        (input.stableId !== null && repository.stableId === input.stableId),
+    );
+    if (!stableMatch && input.stableId === null && compatibleUrls.length > 1)
       throw new ApplicationError('conflict');
-
+    const urlMatch =
+      (urlMatches.length === 1 || input.stableId === null) &&
+      compatibleUrls.length === 1
+        ? compatibleUrls[0]
+        : undefined;
+    // URL reuse is not identity: retain both records for explicit matching.
     const previous = stableMatch ?? urlMatch;
     const id = previous?.id ?? crypto.randomUUID();
     const existing = previous
@@ -516,7 +583,13 @@ export function createApplication(
       starState: 'api-confirmed',
       starredAt: input.starredAt,
       syncGeneration: generation,
+      availability: 'available',
+      lastCheckedAt: nowIso(),
     };
+    const previousUrls =
+      previous && previous.url !== normalized.url
+        ? [...new Set([...(previous.previousUrls ?? []), previous.url])]
+        : previous?.previousUrls;
     const repository: StoredRepository = {
       id,
       scopeKey,
@@ -525,6 +598,7 @@ export function createApplication(
       platformDescription: input.platformDescription,
       topics: input.topics,
       updatedAt: input.updatedAt,
+      ...(previousUrls && previousUrls.length > 0 ? { previousUrls } : {}),
     };
     tx.objectStore('projects').put(project);
     repositories.put(repository);
@@ -535,7 +609,7 @@ export function createApplication(
         explanation: '',
         tags: [],
         revision: 0,
-        updatedAt: new Date().toISOString(),
+        updatedAt: nowIso(),
       } satisfies StoredRecord);
     return id;
   }
@@ -595,7 +669,7 @@ export function createApplication(
             login: identity.login,
             connected: false,
             starSyncAvailable: adapter.supportsStarredRepositories,
-            connectedAt: existing?.connectedAt ?? new Date().toISOString(),
+            connectedAt: existing?.connectedAt ?? nowIso(),
           };
           const syncs = tx.objectStore('syncs');
           const previous =
@@ -609,6 +683,8 @@ export function createApplication(
               ...previous,
               generation,
               runId: null,
+              leaseOwner: null,
+              leaseUntil: null,
               cursor: null,
               page: 1,
               readCount: 0,
@@ -655,6 +731,37 @@ export function createApplication(
     accountId: string,
     expectedGeneration?: number,
   ): Promise<void> {
+    const existing = activeSyncRuns.get(accountId);
+    if (existing) {
+      const current = await transaction(['syncs'], 'readonly', (tx) =>
+        result<StoredSyncState | undefined>(
+          tx.objectStore('syncs').get(accountId),
+        ),
+      );
+      if (activeSyncRuns.get(accountId) !== existing)
+        return activeSyncRuns.get(accountId);
+      if (
+        current?.status === 'syncing' &&
+        (!current.leaseUntil ||
+          !(Date.parse(current.leaseUntil) > Date.parse(nowIso())))
+      )
+        stopSync(accountId);
+      else return existing;
+    }
+    const run = performSyncAccount(accountId, expectedGeneration);
+    activeSyncRuns.set(accountId, run);
+    try {
+      await run;
+    } finally {
+      if (activeSyncRuns.get(accountId) === run)
+        activeSyncRuns.delete(accountId);
+    }
+  }
+
+  async function performSyncAccount(
+    accountId: string,
+    expectedGeneration?: number,
+  ): Promise<void> {
     validateIdentifier(accountId);
     const initial = await transaction(
       ['accounts', 'syncs'],
@@ -679,11 +786,10 @@ export function createApplication(
     if (!account.connected) throw new ApplicationError('forbidden');
     const adapter = dependencies.adapters?.[account.platform];
     if (!adapter) throw new ApplicationError('unsupported');
-    if (activeSyncs.has(accountId)) throw new ApplicationError('conflict');
     const controller = new AbortController();
     const runId = crypto.randomUUID();
     activeSyncs.set(accountId, controller);
-    let checkpoint: StoredSyncState | undefined;
+    let checkpoint: StoredSyncState | null = null;
 
     async function currentRun(tx: IDBTransaction): Promise<StoredSyncState> {
       const storedAccount = await result<PlatformAccount | undefined>(
@@ -698,9 +804,12 @@ export function createApplication(
         !current ||
         !checkpoint ||
         current.runId !== runId ||
+        current.leaseOwner !== instanceId ||
         current.generation !== checkpoint.generation ||
         current.cursor !== checkpoint.cursor ||
-        current.status !== 'syncing'
+        current.status !== 'syncing' ||
+        !current.leaseUntil ||
+        !(Date.parse(current.leaseUntil) > Date.parse(nowIso()))
       )
         throw new PlatformAdapterError('cancelled');
       return current;
@@ -724,20 +833,39 @@ export function createApplication(
             previous.generation !== (initial.sync?.generation ?? 0)
           )
             throw new PlatformAdapterError('cancelled');
+          const now = nowIso();
+          if (
+            previous.status === 'syncing' &&
+            previous.leaseUntil !== null &&
+            previous.leaseUntil !== undefined &&
+            Number.isFinite(Date.parse(previous.leaseUntil)) &&
+            Date.parse(previous.leaseUntil) > Date.parse(now)
+          )
+            return null;
           const supported =
             storedAccount.starSyncAvailable &&
             adapter.supportsStarredRepositories;
           const resume =
-            previous.cursor !== null &&
-            (previous.status === 'error' || previous.status === 'syncing');
+            (previous.cursor !== null || previous.reconciling === true) &&
+            (previous.status === 'syncing' ||
+              (previous.status === 'error' &&
+                (previous.error === null ||
+                  previous.error === 'network' ||
+                  previous.error === 'rate-limited')));
           const next: StoredSyncState = {
             ...previous,
             runId,
+            leaseOwner: supported ? instanceId : null,
+            leaseUntil: supported ? leaseUntil(now) : null,
             status: supported ? 'syncing' : 'unsupported',
             cursor: supported ? (resume ? previous.cursor : '1') : null,
             generation: resume ? previous.generation : previous.generation + 1,
             page: resume ? previous.page : 1,
             readCount: resume ? previous.readCount : 0,
+            reconciliationIncomplete: resume
+              ? (previous.reconciliationIncomplete ?? false)
+              : false,
+            reconciling: resume && previous.reconciling === true,
             error: supported ? null : 'unsupported',
             incomplete: true,
           };
@@ -745,6 +873,7 @@ export function createApplication(
           return next;
         },
       );
+      if (!checkpoint) return;
       dependencies.onSyncProgress?.();
       if (checkpoint.status === 'unsupported') return;
       let token: string | null | undefined;
@@ -803,15 +932,14 @@ export function createApplication(
             const next: StoredSyncState = {
               ...current,
               cursor: page.nextCursor,
+              reconciling: page.nextCursor === null,
               page: page.nextCursor === null ? current.page : current.page + 1,
               readCount: current.readCount + page.repositories.length,
-              status: page.nextCursor === null ? 'complete' : 'syncing',
-              lastSuccessfulAt:
-                page.nextCursor === null
-                  ? new Date().toISOString()
-                  : current.lastSuccessfulAt,
+              status: 'syncing',
+              leaseOwner: instanceId,
+              leaseUntil: leaseUntil(),
               error: null,
-              incomplete: page.nextCursor !== null,
+              incomplete: true,
             };
             if (page.nextCursor === null) {
               const projects = await result<StoredProject[]>(
@@ -821,12 +949,11 @@ export function createApplication(
                 if (
                   project.scope.kind === 'platform-account' &&
                   project.scope.accountId === accountId &&
-                  project.syncGeneration !== current.generation &&
-                  project.starState === 'api-confirmed'
+                  project.syncGeneration !== current.generation
                 )
                   tx.objectStore('projects').put({
                     ...project,
-                    starState: 'not-starred',
+                    availability: 'unknown',
                   });
             }
             if (controller.signal.aborted)
@@ -837,6 +964,147 @@ export function createApplication(
         );
         dependencies.onSyncProgress?.();
       }
+      const missing = await transaction(
+        [...projectStores, 'accounts', 'syncs'],
+        'readonly',
+        async (tx) => {
+          const current = await currentRun(tx);
+          const projects = await result<StoredProject[]>(
+            tx.objectStore('projects').getAll(),
+          );
+          return Promise.all(
+            projects
+              .filter(
+                (project) =>
+                  project.scope.kind === 'platform-account' &&
+                  project.scope.accountId === accountId &&
+                  project.syncGeneration !== current.generation,
+              )
+              .map(async (project) => {
+                const view = await loadProject(tx, project.id);
+                const sameUrl = await result<StoredRepository[]>(
+                  tx
+                    .objectStore('repositories')
+                    .index('scope-url')
+                    .getAll([
+                      account.platform,
+                      scopeIdentity(project.scope),
+                      view.repository.url,
+                    ]),
+                );
+                return { project: view, ambiguousUrl: sameUrl.length > 1 };
+              }),
+          );
+        },
+      );
+      let incomplete =
+        (checkpoint.reconciliationIncomplete ?? false) ||
+        (missing.length > 0 && !adapter.checkRepository) ||
+        missing.some(
+          ({ project, ambiguousUrl }) =>
+            ambiguousUrl || project.repository.stableId === null,
+        );
+      for (const { project, ambiguousUrl } of missing) {
+        if (!adapter.checkRepository) break;
+        if (ambiguousUrl || project.repository.stableId === null) {
+          incomplete = true;
+          continue;
+        }
+        await transaction(['accounts', 'syncs'], 'readonly', currentRun);
+        let checked: RepositoryCheckResult;
+        try {
+          checked = await adapter.checkRepository(
+            token,
+            project.repository,
+            controller.signal,
+          );
+        } catch (error) {
+          throw error instanceof PlatformAdapterError
+            ? error
+            : new PlatformAdapterError('network');
+        }
+        if (
+          !checked ||
+          (checked.status !== 'starred' &&
+            checked.status !== 'not-starred' &&
+            checked.status !== 'inaccessible') ||
+          (checked.status === 'inaccessible'
+            ? checked.repository !== null
+            : !checked.repository ||
+              checked.repository.stableId !== project.repository.stableId)
+        )
+          throw new PlatformAdapterError('invalid-response');
+        if (checked.status !== 'not-starred') incomplete = true;
+        checkpoint = await transaction(
+          [...projectStores, 'accounts', 'syncs'],
+          'readwrite',
+          async (tx) => {
+            const current = await currentRun(tx);
+            const stored = await result<StoredProject | undefined>(
+              tx.objectStore('projects').get(project.id),
+            );
+            if (stored) {
+              if (checked.repository) {
+                const id = await saveSyncedRepository(
+                  tx,
+                  account,
+                  current.generation,
+                  {
+                    ...checked.repository,
+                    starredAt: stored.starredAt,
+                  },
+                );
+                if (id !== project.id) throw new ApplicationError('conflict');
+              }
+              await result(
+                tx.objectStore('projects').put({
+                  ...stored,
+                  syncGeneration: current.generation,
+                  starState:
+                    checked.status === 'not-starred'
+                      ? 'not-starred'
+                      : checked.status === 'starred'
+                        ? 'api-confirmed'
+                        : stored.starState,
+                  availability:
+                    checked.status === 'not-starred'
+                      ? 'available'
+                      : checked.status === 'inaccessible'
+                        ? 'inaccessible'
+                        : 'unknown',
+                  lastCheckedAt: nowIso(),
+                } satisfies StoredProject),
+              );
+            }
+            const next = {
+              ...current,
+              reconciliationIncomplete: incomplete,
+              leaseUntil: leaseUntil(),
+            };
+            await result(tx.objectStore('syncs').put(next));
+            return next;
+          },
+        );
+      }
+      checkpoint = await transaction(
+        ['accounts', 'syncs'],
+        'readwrite',
+        async (tx) => {
+          const current = await currentRun(tx);
+          const next: StoredSyncState = {
+            ...current,
+            status: 'complete',
+            reconciling: false,
+            leaseOwner: null,
+            leaseUntil: null,
+            lastSuccessfulAt: incomplete ? current.lastSuccessfulAt : nowIso(),
+            incomplete,
+          };
+          await result(tx.objectStore('syncs').put(next));
+          return next;
+        },
+      );
+      dependencies.onSyncProgress?.();
     } catch (error) {
       if (closed && controller.signal.aborted) return;
       const storageError =
@@ -868,8 +1136,11 @@ export function createApplication(
           if (
             !current ||
             current.runId !== runId ||
+            current.leaseOwner !== instanceId ||
             current.generation !== checkpoint?.generation ||
-            current.status !== 'syncing'
+            current.status !== 'syncing' ||
+            !current.leaseUntil ||
+            !(Date.parse(current.leaseUntil) > Date.parse(nowIso()))
           )
             return false;
           await result(
@@ -877,6 +1148,8 @@ export function createApplication(
               ...current,
               status: storedAccount?.connected ? 'error' : 'disconnected',
               error: storedAccount?.connected ? syncError : null,
+              leaseOwner: null,
+              leaseUntil: null,
               incomplete: true,
             } satisfies StoredSyncState),
           );
@@ -889,6 +1162,156 @@ export function createApplication(
       if (activeSyncs.get(accountId) === controller)
         activeSyncs.delete(accountId);
     }
+  }
+
+  function automaticSync(sync: StoredSyncState) {
+    return (
+      sync.status !== 'unsupported' &&
+      sync.status !== 'disconnected' &&
+      (sync.status !== 'error' ||
+        sync.error === null ||
+        sync.error === 'network' ||
+        sync.error === 'rate-limited')
+    );
+  }
+
+  async function connectedAccountIds(
+    predicate: (sync: StoredSyncState) => boolean,
+  ): Promise<string[]> {
+    return transaction(['accounts', 'syncs'], 'readonly', async (tx) => {
+      const [accounts, syncs] = await Promise.all([
+        result<PlatformAccount[]>(tx.objectStore('accounts').getAll()),
+        result<StoredSyncState[]>(tx.objectStore('syncs').getAll()),
+      ]);
+      const syncById = new Map(syncs.map((sync) => [sync.id, sync]));
+      return accounts
+        .filter((account) => {
+          const sync = syncById.get(account.id);
+          return (
+            account.connected &&
+            account.starSyncAvailable &&
+            !!sync &&
+            predicate(sync)
+          );
+        })
+        .map((account) => account.id);
+    });
+  }
+
+  async function syncAccounts(accountIds: string[]): Promise<void> {
+    await Promise.all(
+      accountIds.map(async (accountId) => {
+        try {
+          await syncAccount(accountId);
+        } catch {
+          // The sync state records platform failures; one account must not stop another.
+        }
+      }),
+    );
+  }
+
+  async function syncOnOpen(): Promise<void> {
+    const accountIds = await connectedAccountIds(automaticSync);
+    for (const accountId of accountIds)
+      void syncAccount(accountId).catch(() => undefined);
+  }
+
+  async function resumeIncompleteSyncs(): Promise<void> {
+    const accountIds = await connectedAccountIds(
+      (sync) =>
+        (sync.status === 'syncing' || sync.status === 'error') &&
+        automaticSync(sync),
+    );
+    await syncAccounts(accountIds);
+  }
+
+  async function setSyncSchedule(input: SyncScheduleInput): Promise<void> {
+    const intervalMinutes =
+      input?.intervalMinutes === undefined
+        ? DEFAULT_SYNC_INTERVAL_MINUTES
+        : input.intervalMinutes;
+    if (
+      !input ||
+      typeof input.enabled !== 'boolean' ||
+      !Number.isSafeInteger(intervalMinutes) ||
+      intervalMinutes < 1 ||
+      intervalMinutes > 1440
+    )
+      throw new ApplicationError('invalid');
+    const now = nowIso();
+    await transaction(['settings'], 'readwrite', async (tx) => {
+      const schedule: SyncSchedule = {
+        enabled: input.enabled,
+        intervalMinutes,
+        nextRunAt: input.enabled ? afterMinutes(now, intervalMinutes) : null,
+        lastRunAt: (await loadSyncSchedule(tx)).lastRunAt,
+      };
+      await result(
+        tx
+          .objectStore('settings')
+          .put({ id: 'sync-schedule', value: schedule }),
+      );
+    });
+  }
+
+  async function runScheduledSyncs(): Promise<void> {
+    const now = nowIso();
+    const dueAccounts = await transaction(
+      ['settings', 'accounts', 'syncs'],
+      'readwrite',
+      async (tx) => {
+        const current = await loadSyncSchedule(tx);
+        if (
+          !current.enabled ||
+          !current.nextRunAt ||
+          Date.parse(current.nextRunAt) > Date.parse(now)
+        )
+          return [];
+        const accounts = await result<PlatformAccount[]>(
+          tx.objectStore('accounts').getAll(),
+        );
+        const syncs = tx.objectStore('syncs');
+        const due: string[] = [];
+        for (const account of accounts) {
+          if (!account.connected || !account.starSyncAvailable) continue;
+          const sync =
+            (await result<StoredSyncState | undefined>(
+              syncs.get(account.id),
+            )) ?? initialSyncState(account.id);
+          if (
+            !automaticSync(sync) ||
+            (sync.status === 'syncing' &&
+              sync.leaseUntil &&
+              Date.parse(sync.leaseUntil) > Date.parse(now))
+          )
+            continue;
+          // Persist the work with the due time so worker suspension cannot consume it.
+          await result(
+            syncs.put({
+              ...sync,
+              status: 'syncing',
+              runId: null,
+              leaseOwner: null,
+              leaseUntil: now,
+              incomplete: true,
+            } satisfies StoredSyncState),
+          );
+          due.push(account.id);
+        }
+        await result(
+          tx.objectStore('settings').put({
+            id: 'sync-schedule',
+            value: {
+              ...current,
+              nextRunAt: afterMinutes(now, current.intervalMinutes),
+              lastRunAt: now,
+            } satisfies SyncSchedule,
+          }),
+        );
+        return due;
+      },
+    );
+    await syncAccounts(dueAccounts);
   }
 
   async function disconnectAccount(accountId: string): Promise<void> {
@@ -913,6 +1336,8 @@ export function createApplication(
             ...current,
             generation: current.generation + 1,
             runId: null,
+            leaseOwner: null,
+            leaseUntil: null,
             status: 'disconnected',
             cursor: null,
             error: null,
@@ -978,9 +1403,11 @@ export function createApplication(
   async function claimProject(
     projectId: string,
     accountId: string,
+    targetProjectId?: string,
   ): Promise<StarProject> {
     validateIdentifier(projectId);
     validateIdentifier(accountId);
+    if (targetProjectId !== undefined) validateIdentifier(targetProjectId);
     return transaction(
       [...projectStores, 'accounts'],
       'readwrite',
@@ -991,7 +1418,9 @@ export function createApplication(
         );
         if (
           !account ||
-          source.scope.kind === 'platform-account' ||
+          (source.scope.kind === 'platform-account' &&
+            (source.scope.accountId !== accountId ||
+              targetProjectId === undefined)) ||
           source.repository.platform !== account.platform
         )
           throw new ApplicationError('unconfirmed');
@@ -1001,40 +1430,47 @@ export function createApplication(
           login: account.login,
         });
         const repositories = tx.objectStore('repositories');
-        const [stableMatches, urlMatches] = await Promise.all([
-          source.repository.stableId === null
-            ? Promise.resolve([] as StoredRepository[])
-            : result<StoredRepository[]>(
-                repositories
-                  .index('scope-stable-id')
-                  .getAll([
-                    account.platform,
-                    scopeKey,
-                    source.repository.stableId,
-                  ]),
-              ),
-          result<StoredRepository[]>(
-            repositories
-              .index('scope-url')
-              .getAll([account.platform, scopeKey, source.repository.url]),
-          ),
-        ]);
-        if (stableMatches.length > 1 || urlMatches.length > 1)
-          throw new ApplicationError('conflict');
-        const stableMatch = stableMatches[0];
-        const urlMatch = urlMatches[0];
-        if (stableMatch && urlMatch && stableMatch.id !== urlMatch.id)
-          throw new ApplicationError('conflict');
-        const targetRepository = stableMatch ?? urlMatch;
-        if (
-          !targetRepository ||
-          (source.repository.stableId !== null &&
-            targetRepository.stableId !== null &&
-            source.repository.stableId !== targetRepository.stableId)
-        )
+        let targetId = targetProjectId;
+        if (targetId === undefined) {
+          const [stableMatches, urlMatches] = await Promise.all([
+            source.repository.stableId === null
+              ? Promise.resolve([] as StoredRepository[])
+              : result<StoredRepository[]>(
+                  repositories
+                    .index('scope-stable-id')
+                    .getAll([
+                      account.platform,
+                      scopeKey,
+                      source.repository.stableId,
+                    ]),
+                ),
+            result<StoredRepository[]>(
+              repositories
+                .index('scope-url')
+                .getAll([account.platform, scopeKey, source.repository.url]),
+            ),
+          ]);
+          if (stableMatches.length > 1 || urlMatches.length > 1)
+            throw new ApplicationError('conflict');
+          const stableMatch = stableMatches[0];
+          const urlMatch = urlMatches[0];
+          if (stableMatch && urlMatch && stableMatch.id !== urlMatch.id)
+            throw new ApplicationError('conflict');
+          targetId = (stableMatch ?? urlMatch)?.id;
+        }
+        if (!targetId || targetId === source.id)
           throw new ApplicationError('unconfirmed');
-        const target = await loadProject(tx, targetRepository.id);
-        if (target.starState !== 'api-confirmed')
+        const target = await loadProject(tx, targetId);
+        if (
+          target.scope.kind !== 'platform-account' ||
+          target.scope.accountId !== accountId ||
+          target.repository.platform !== account.platform ||
+          target.starState !== 'api-confirmed' ||
+          target.availability !== 'available' ||
+          (source.repository.stableId !== null &&
+            target.repository.stableId !== null &&
+            source.repository.stableId !== target.repository.stableId)
+        )
           throw new ApplicationError('unconfirmed');
         const note =
           source.record.note &&
@@ -1054,6 +1490,17 @@ export function createApplication(
           ...new Set([...target.record.tags, ...source.record.tags]),
         ];
         if (tags.length > 50) throw new ApplicationError('conflict');
+        const stableId =
+          target.repository.stableId ?? source.repository.stableId;
+        if (stableId !== null) {
+          const owner = await result<StoredRepository | undefined>(
+            repositories
+              .index('scope-stable-id')
+              .get([account.platform, scopeKey, stableId]),
+          );
+          if (owner && owner.id !== source.id && owner.id !== target.id)
+            throw new ApplicationError('conflict');
+        }
         await result(
           tx.objectStore('records').put({
             id: target.id,
@@ -1061,11 +1508,25 @@ export function createApplication(
             explanation,
             tags,
             revision: target.record.revision + 1,
-            updatedAt: new Date().toISOString(),
+            updatedAt: nowIso(),
           } satisfies StoredRecord),
         );
+        const targetRepository = await result<StoredRepository | undefined>(
+          repositories.get(target.id),
+        );
+        if (!targetRepository) throw new ApplicationError('invalid');
+        const previousUrls = [
+          ...new Set([
+            ...(targetRepository.previousUrls ?? []),
+            ...(source.repository.previousUrls ?? []),
+            source.repository.url,
+          ]),
+        ].filter((url) => url !== targetRepository.url);
+        await result(repositories.delete(projectId));
+        await result(
+          repositories.put({ ...targetRepository, stableId, previousUrls }),
+        );
         tx.objectStore('projects').delete(projectId);
-        tx.objectStore('repositories').delete(projectId);
         tx.objectStore('records').delete(projectId);
         return loadProject(tx, target.id);
       },
@@ -1085,6 +1546,7 @@ export function createApplication(
             preferences,
             accounts,
             syncs,
+            syncSchedule,
           ] = await Promise.all([
             result<StoredProject[]>(tx.objectStore('projects').getAll()),
             result<StoredRepository[]>(tx.objectStore('repositories').getAll()),
@@ -1092,6 +1554,7 @@ export function createApplication(
             loadPreferences(tx),
             result<PlatformAccount[]>(tx.objectStore('accounts').getAll()),
             result<StoredSyncState[]>(tx.objectStore('syncs').getAll()),
+            loadSyncSchedule(tx),
           ]);
           const repositoryById = new Map(
             repositories.map((repository) => [repository.id, repository]),
@@ -1130,6 +1593,7 @@ export function createApplication(
               syncs.map((sync) => [sync.id, syncView(sync)]),
             ),
             syncStatus,
+            syncSchedule,
           };
         },
       );
@@ -1182,16 +1646,40 @@ export function createApplication(
         );
       });
     },
+    setSyncSchedule,
+    syncOnOpen,
+    resumeIncompleteSyncs,
+    runScheduledSyncs,
     connectAccount,
     syncAccount,
     disconnectAccount,
     deleteAccountData,
     claimProject,
     async close() {
-      closed = true;
       for (const controller of activeSyncs.values()) controller.abort();
+      if (database) {
+        try {
+          await transaction(['syncs'], 'readwrite', async (tx) => {
+            const syncs = tx.objectStore('syncs');
+            const states = await result<StoredSyncState[]>(syncs.getAll());
+            const now = nowIso();
+            for (const state of states)
+              if (state.status === 'syncing' && state.leaseOwner === instanceId)
+                await result(
+                  syncs.put({
+                    ...state,
+                    leaseUntil: now,
+                  } satisfies StoredSyncState),
+                );
+          });
+        } catch {
+          /* A failed close still fences this application instance locally. */
+        }
+        (await database).close();
+      }
+      closed = true;
       activeSyncs.clear();
-      if (database) (await database).close();
+      activeSyncRuns.clear();
       database = undefined;
     },
   };

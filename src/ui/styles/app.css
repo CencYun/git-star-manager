@@ -384,6 +384,27 @@
     width: 100%;
     padding: 0.55rem 0.65rem;
   }
+  .sm-library-filter {
+    display: grid;
+    gap: 0.4rem;
+    padding: 0.8rem 1.15rem;
+    font-size: var(--sm-text-sm);
+  }
+  .sm-library-filter select {
+    width: 100%;
+    min-width: 0;
+    padding: 0.5rem;
+  }
+  .sm-match-comparison {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
+    gap: 1rem;
+    min-width: 0;
+  }
+  .sm-url-history {
+    margin: 0;
+    padding-left: 1rem;
+  }
   .sm-repository-facts {
     display: grid;
     gap: 0.5rem;
@@ -846,6 +867,10 @@
   }
   .sm-confirm-dialog p {
     margin-top: 0.75rem;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    max-height: 55vh;
+    overflow-y: auto;
   }
   .sm-confirm-dialog .sm-button-row {
     margin-top: 1.5rem;

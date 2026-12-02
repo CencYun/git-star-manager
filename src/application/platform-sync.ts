@@ -22,7 +22,16 @@ export interface PlatformAdapter {
     cursor: string,
     signal: AbortSignal,
   ): Promise<StarredPage>;
+  checkRepository?(
+    token: string,
+    repository: Repository,
+    signal: AbortSignal,
+  ): Promise<RepositoryCheckResult>;
 }
+
+export type RepositoryCheckResult =
+  | { status: 'starred' | 'not-starred'; repository: PlatformRepository }
+  | { status: 'inaccessible'; repository: null };
 
 export interface CredentialStore {
   get(accountId: string): Promise<string | null>;
@@ -30,9 +39,14 @@ export interface CredentialStore {
   remove(accountId: string): Promise<void>;
 }
 
+export interface Clock {
+  now(): Date;
+}
+
 export interface ApplicationDependencies {
   adapters?: Record<Platform, PlatformAdapter>;
   credentials?: CredentialStore;
+  clock?: Clock;
   onSyncProgress?: () => void;
 }
 

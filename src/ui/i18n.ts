@@ -115,6 +115,42 @@ export const en = {
   github: 'GitHub',
   gitee: 'Gitee',
   starCancelled: 'Star cancelled · personal record retained',
+  libraryFilter: 'Library filter',
+  filterActive: 'Active · hide cancelled Stars',
+  filterCancelled: 'Cancelled Stars',
+  filterAll: 'All records',
+  noFilterMatches: 'No records match this filter.',
+  hiddenSelectedProject:
+    'This open record is hidden by the current filter. Your draft is kept.',
+  scheduleTitle: 'Scheduled sync',
+  scheduleHelp:
+    'Off by default. When enabled, connected accounts sync in the background. Suggested interval: 30 minutes (1–1440). Opening the manager also checks for updates; the popup never waits for sync.',
+  scheduleEnabled: 'Background sync',
+  scheduleOff: 'Off',
+  scheduleOn: 'Enabled',
+  scheduleInterval: 'Sync interval (minutes)',
+  scheduleSave: 'Save sync schedule',
+  scheduleStatus: 'Schedule status',
+  scheduleDisabled: 'Scheduled sync is disabled.',
+  scheduleNext: 'Next scheduled check',
+  scheduleWaiting: 'Enabled · waiting for the next scheduled check.',
+  scheduleInvalid: 'Enter a whole number of minutes from 1 to 1440.',
+  syncRecoverable:
+    'Sync interrupted or worker lease expired · resume with Sync now; saved data is retained',
+  repositoryStatus: 'Repository status',
+  availabilityNormal: 'Repository accessible · recently confirmed',
+  availabilityUnknown:
+    'Availability unknown or stale · this does not confirm a cancelled Star',
+  availabilityInaccessible:
+    'Repository unavailable · the platform cannot distinguish deletion from missing access; personal records are retained',
+  metadataLastChecked: 'Last checked',
+  metadataPreviousUrls: 'Previous repository URLs',
+  matchTitle: 'Match or claim a record',
+  matchSource: 'Source record',
+  matchTarget: 'API-confirmed target record',
+  matchChoose: 'Choose a target explicitly',
+  matchConfirm:
+    'Confirm these two identities refer to the same repository and merge their personal records? Conflicting personal fields keep both records unchanged. Names alone are not proof of identity.',
   pageEnhancements: 'Page notes',
   pageEnhancementsHelp:
     'Show note shortcuts on repository and Star list pages. Gitee is off until you enable it and grant access. Turning either platform off keeps all local records.',
@@ -170,7 +206,7 @@ export const en = {
   claim: 'Claim record',
   claiming: 'Claiming…',
   claimHelp:
-    'A record can move only after this account’s API sync confirms the same repository. Conflicts keep both records unchanged.',
+    'Choose an API-confirmed target on the same platform and account. Compare both URLs, repository IDs and personal fields, then explicitly confirm. No records are merged by name; known different repository IDs cannot be matched.',
   platformAccount: 'Platform account',
   accountScopeDescription:
     'This repository was confirmed by the connected platform account. Its personal record stays scoped to that account.',
@@ -184,7 +220,7 @@ export const en = {
   claimWaitSync:
     'Sync this account and confirm the same repository before claiming.',
   githubTokenHelp:
-    'Use a fine-grained token with only Starring: read. A classic token without extra scopes can read public Stars. No GitHub OAuth client is configured.',
+    'Use a fine-grained token with only Starring: read for Stars. Repository status checks also use read-only Metadata access for the repositories you select, including private ones. A classic token without extra scopes can read public Stars. No write permission is needed. No GitHub OAuth client is configured.',
   giteeTokenHelp:
     'A user_info-only token confirms Gitee identity. Official Star-list endpoints were retired on 2025-07-03, so Gitee Stars cannot be imported.',
   claimConflict:
@@ -303,6 +339,40 @@ const zh: Record<keyof typeof en, string> = {
   github: 'GitHub',
   gitee: 'Gitee',
   starCancelled: '已取消 Star · 个人记录已保留',
+  libraryFilter: '项目库筛选',
+  filterActive: '当前记录 · 隐藏已取消 Star',
+  filterCancelled: '已取消 Star',
+  filterAll: '全部记录',
+  noFilterMatches: '此筛选下暂无记录。',
+  hiddenSelectedProject: '当前记录不在此筛选中，仍保留已打开的详情和草稿。',
+  scheduleTitle: '定时同步',
+  scheduleHelp:
+    '默认关闭。启用后在后台同步已连接账号，建议周期 30 分钟（可设 1–1440 分钟）。打开管理页也会检查更新；弹窗不会等待同步。',
+  scheduleEnabled: '后台同步',
+  scheduleOff: '关闭',
+  scheduleOn: '启用',
+  scheduleInterval: '同步周期（分钟）',
+  scheduleSave: '保存同步计划',
+  scheduleStatus: '计划状态',
+  scheduleDisabled: '定时同步已关闭。',
+  scheduleNext: '下次计划检查',
+  scheduleWaiting: '已启用 · 等待下次计划检查。',
+  scheduleInvalid: '请输入 1 至 1440 之间的整数分钟数。',
+  syncRecoverable:
+    '同步已中断或后台租约已过期 · 可点击立即同步恢复；已保存数据仍保留',
+  repositoryStatus: '仓库状态',
+  availabilityNormal: '仓库可访问 · 近期已确认',
+  availabilityUnknown: '可访问性未知或已过期 · 不代表已取消 Star',
+  availabilityInaccessible:
+    '仓库不可访问 · 平台无法区分仓库删除与无权访问；个人记录仍保留',
+  metadataLastChecked: '上次检查',
+  metadataPreviousUrls: '仓库历史地址',
+  matchTitle: '人工匹配或认领记录',
+  matchSource: '来源记录',
+  matchTarget: 'API 已确认的目标记录',
+  matchChoose: '请明确选择目标记录',
+  matchConfirm:
+    '确认这两个身份属于同一仓库并合并个人记录？个人字段冲突时双方记录均保持不变。仅凭同名不能确认身份。',
   pageEnhancements: '网页备注',
   pageEnhancementsHelp:
     '在仓库页和 Star 列表页显示备注快捷入口。Gitee 默认关闭，需主动启用并授予访问权限。关闭任一平台的网页备注都不会删除本地记录。',
@@ -355,7 +425,7 @@ const zh: Record<keyof typeof en, string> = {
   claim: '认领记录',
   claiming: '正在认领…',
   claimHelp:
-    '只有该账号的 API 同步确认了同一仓库后，记录才会迁移。发生冲突时双方记录均保持不变。',
+    '请选择相同平台及账号下经 API 确认的目标，对照双方 URL、仓库 ID 和个人字段后明确确认。不会按名称自动合并，也不能匹配已知不同的仓库 ID。',
   platformAccount: '平台账号',
   accountScopeDescription:
     '此仓库已由已连接的平台账号确认。个人管理记录仍独立归属于该账号。',
@@ -368,7 +438,7 @@ const zh: Record<keyof typeof en, string> = {
   noTopics: '平台未报告 Topics',
   claimWaitSync: '请先同步该账号，并确认同一仓库后再认领。',
   githubTokenHelp:
-    '建议使用仅含 Starring: read 权限的 Fine-grained Token。Classic Token 不额外申请 scope 时可读取公开 Star。扩展未配置 GitHub OAuth 客户端。',
+    '读取 Star 建议使用仅含 Starring: read 权限的 Fine-grained Token；仓库状态检查还会使用你所选仓库（包括私有仓库）的只读 Metadata 权限。Classic Token 不额外申请 scope 时可读取公开 Star。不需要写入权限。扩展未配置 GitHub OAuth 客户端。',
   giteeTokenHelp:
     '仅需 user_info 权限的 Token 即可确认 Gitee 身份。官方 Star 列表接口已于 2025-07-03 停用，因此不能导入 Gitee Star。',
   claimConflict: '本地记录与账号已确认的仓库记录冲突，双方记录均未修改。',

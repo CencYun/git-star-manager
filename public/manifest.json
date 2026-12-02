@@ -5,7 +5,7 @@
   "default_locale": "en",
   "version": "0.1.0",
   "minimum_chrome_version": "120",
-  "permissions": ["storage", "activeTab", "scripting"],
+  "permissions": ["storage", "activeTab", "scripting", "alarms"],
   "host_permissions": ["https://github.com/*"],
   "optional_host_permissions": [
     "https://api.github.com/*",

@@ -4,6 +4,7 @@ import type {
   PageContext,
   Platform,
   StarManagementApplication,
+  SyncScheduleInput,
 } from '../application/types';
 import { CHANGED, PAGE_CONTEXT, request } from './messages';
 
@@ -71,6 +72,15 @@ export const applicationClient: ApplicationClient = {
     else await (await local()).setPreferences(preferences);
     await refresh();
   },
+  async setSyncSchedule(schedule: SyncScheduleInput) {
+    if (extension) await request({ type: 'set-sync-schedule', schedule });
+    else await (await local()).setSyncSchedule(schedule);
+    await refresh();
+  },
+  async syncOnOpen() {
+    if (extension) await request({ type: 'sync-on-open' });
+    else await (await local()).syncOnOpen();
+  },
   async setPageEnhancement(platform, enabled) {
     // Keep the permission request in the original click's user gesture, before any await.
     const permission =
@@ -121,11 +131,21 @@ export const applicationClient: ApplicationClient = {
     else await (await local()).deleteAccountData(accountId);
     await refresh();
   },
-  async claimProject(projectId, accountId) {
+  async claimProject(projectId, accountId, targetProjectId) {
     const result = extension
-      ? (await request({ type: 'claim-project', projectId, accountId }))
-          .projectId
-      : (await (await local()).claimProject(projectId, accountId)).id;
+      ? (
+          await request({
+            type: 'claim-project',
+            projectId,
+            accountId,
+            targetProjectId,
+          })
+        ).projectId
+      : (
+          await (
+            await local()
+          ).claimProject(projectId, accountId, targetProjectId)
+        ).id;
     await refresh();
     return result;
   },

@@ -40,12 +40,13 @@ function optionalDate(value: unknown): string | null {
   return value;
 }
 
-async function requestJson(
+async function requestResponse(
   fetcher: typeof fetch,
   url: string,
   headers: HeadersInit,
   signal?: AbortSignal,
-): Promise<{ response: Response; body: unknown }> {
+  allowNotFound = false,
+): Promise<Response> {
   if (signal?.aborted) throw new PlatformAdapterError('cancelled');
   let response: Response;
   try {
@@ -58,8 +59,9 @@ async function requestJson(
       referrerPolicy: 'no-referrer',
       signal,
     });
-  } catch {
+  } catch (error) {
     if (signal?.aborted) throw new PlatformAdapterError('cancelled');
+    if (error instanceof PlatformAdapterError) throw error;
     throw new PlatformAdapterError('network');
   }
   if (signal?.aborted) throw new PlatformAdapterError('cancelled');
@@ -86,10 +88,21 @@ async function requestJson(
         : 'permission',
     );
   }
+  if (allowNotFound && response.status === 404) return response;
   if (!response.ok)
     throw new PlatformAdapterError(
       response.status >= 500 ? 'network' : 'invalid-response',
     );
+  return response;
+}
+
+async function requestJson(
+  fetcher: typeof fetch,
+  url: string,
+  headers: HeadersInit,
+  signal?: AbortSignal,
+): Promise<{ response: Response; body: unknown }> {
+  const response = await requestResponse(fetcher, url, headers, signal);
   try {
     const body: unknown = await response.json();
     if (signal?.aborted) throw new PlatformAdapterError('cancelled');
@@ -229,6 +242,62 @@ function githubAdapter(fetcher: typeof fetch): PlatformAdapter {
         repositories: body.map(githubRepository),
         nextCursor: githubNextCursor(response, cursor),
       };
+    },
+    async checkRepository(token, repository, signal) {
+      if (repository.platform !== 'github')
+        throw new PlatformAdapterError('invalid-response');
+      const stableId = identifier(repository.stableId);
+      const headers = {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'X-GitHub-Api-Version': '2026-03-10',
+      };
+      async function accessible(): Promise<PlatformRepository | null> {
+        const response = await requestResponse(
+          fetcher,
+          `https://api.github.com/repositories/${stableId}`,
+          headers,
+          signal,
+          true,
+        );
+        if (response.status === 404) return null;
+        if (response.status !== 200)
+          throw new PlatformAdapterError('invalid-response');
+        let body: unknown;
+        try {
+          body = await response.json();
+        } catch {
+          throw new PlatformAdapterError('invalid-response');
+        }
+        if (signal.aborted) throw new PlatformAdapterError('cancelled');
+        const remote = githubRepository({ repo: body, starred_at: null });
+        if (
+          repository.stableId === null ||
+          remote.stableId !== repository.stableId
+        )
+          throw new PlatformAdapterError('invalid-response');
+        return remote;
+      }
+      const remote = await accessible();
+      if (!remote) return { status: 'inaccessible', repository: null };
+      const path = `${encodeURIComponent(remote.owner)}/${encodeURIComponent(remote.name)}`;
+      const response = await requestResponse(
+        fetcher,
+        `https://api.github.com/user/starred/${path}`,
+        headers,
+        signal,
+        true,
+      );
+      if (response.status === 204)
+        return { status: 'starred', repository: remote };
+      if (response.status !== 404)
+        throw new PlatformAdapterError('invalid-response');
+      // A Star 404 is reliable only while the same repository remains accessible.
+      const confirmed = await accessible();
+      if (!confirmed) return { status: 'inaccessible', repository: null };
+      if (confirmed.url !== remote.url)
+        throw new PlatformAdapterError('invalid-response');
+      return { status: 'not-starred', repository: confirmed };
     },
   };
 }

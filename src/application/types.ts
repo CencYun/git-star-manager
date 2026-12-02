@@ -15,6 +15,7 @@ export interface Repository {
   platformDescription: string | null;
   topics: string[] | null;
   updatedAt: string | null;
+  previousUrls?: string[];
 }
 
 export interface RecordFields {
@@ -34,6 +35,8 @@ export interface StarProject {
   repository: Repository;
   starState: 'page-confirmed' | 'api-confirmed' | 'not-starred' | 'unconfirmed';
   starredAt: string | null;
+  availability?: 'available' | 'unknown' | 'inaccessible';
+  lastCheckedAt?: string | null;
   record: ProjectRecord;
 }
 
@@ -69,6 +72,19 @@ export interface AccountSyncState {
   lastSuccessfulAt: string | null;
   error: AccountSyncError | null;
   incomplete: boolean;
+  leaseUntil?: string | null;
+}
+
+export interface SyncSchedule {
+  enabled: boolean;
+  intervalMinutes: number;
+  nextRunAt: string | null;
+  lastRunAt: string | null;
+}
+
+export interface SyncScheduleInput {
+  enabled: boolean;
+  intervalMinutes?: number;
 }
 
 export interface AppSnapshot {
@@ -77,6 +93,7 @@ export interface AppSnapshot {
   accounts: PlatformAccount[];
   syncs: Record<string, AccountSyncState>;
   syncStatus: 'not-connected' | 'syncing' | 'complete' | 'incomplete' | 'error';
+  syncSchedule: SyncSchedule;
 }
 
 /** Only confirmed page Star states cross this seam. No HTML or credentials. */
@@ -109,10 +126,18 @@ export interface StarManagementApplication {
   ): Promise<StarProject>;
   clearRecord(id: string, expectedRevision: number): Promise<StarProject>;
   setPreferences(preferences: Preferences): Promise<void>;
+  setSyncSchedule(input: SyncScheduleInput): Promise<void>;
+  syncOnOpen(): Promise<void>;
+  resumeIncompleteSyncs(): Promise<void>;
+  runScheduledSyncs(): Promise<void>;
   connectAccount(platform: Platform, token: string): Promise<PlatformAccount>;
   syncAccount(accountId: string): Promise<void>;
   disconnectAccount(accountId: string): Promise<void>;
   deleteAccountData(accountId: string): Promise<void>;
-  claimProject(projectId: string, accountId: string): Promise<StarProject>;
+  claimProject(
+    projectId: string,
+    accountId: string,
+    targetProjectId?: string,
+  ): Promise<StarProject>;
   close(): Promise<void>;
 }

@@ -155,6 +155,7 @@ test('Gitee opt-in: newly starred, hidden controls, shared edits and retained un
   // Reload serves the fixture's unstarred state, not a network success inferred by the extension.
   await expect(entry).toHaveCount(0);
   await manager.reload();
+  await manager.getByLabel('Library filter').selectOption('cancelled');
   await expect(
     manager.getByRole('textbox', { name: 'Note', exact: true }),
   ).toHaveValue('Draft survives native loading');
@@ -223,6 +224,7 @@ for (const platform of ['github', 'gitee'] as const) {
     await unstar.first().click();
     await expect(notes).toHaveCount(1);
     await manager.reload();
+    await manager.getByLabel('Library filter').selectOption('cancelled');
     const library = manager.getByRole('complementary', {
       name: 'Local library',
       exact: true,
@@ -252,6 +254,16 @@ for (const platform of ['github', 'gitee'] as const) {
       name: 'Recently modified personal records',
       exact: true,
     });
+    await expect(
+      recent.getByRole('button').filter({ hasText: 'smoke/example' }),
+    ).toHaveCount(0);
+    await page
+      .getByRole(platform === 'github' ? 'button' : 'link', {
+        name:
+          platform === 'github' ? 'Star this repository' : 'Star smoke/example',
+        exact: true,
+      })
+      .click();
     await recent
       .getByRole('button')
       .filter({ hasText: 'smoke/example' })
@@ -624,6 +636,7 @@ test('Gitee list identities preserve distinct URL case through shared editors an
       .getByRole('button', { name: 'Edit repository note', exact: true }),
   ).toBeVisible();
   await manager.reload();
+  await manager.getByLabel('Library filter').selectOption('all');
   await expect(
     manager
       .getByRole('complementary', { name: 'Local library', exact: true })

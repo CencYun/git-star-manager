@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { createApplication } from '../application/application';
-import type { CredentialStore } from '../application/platform-sync';
+import {
+  PlatformAdapterError,
+  type CredentialStore,
+} from '../application/platform-sync';
 import {
   ApplicationError,
   normalizeRepositoryUrl,
@@ -41,7 +44,12 @@ const credentials: CredentialStore = {
   },
 };
 const application = createApplication('star-manager', {
-  adapters: createPlatformAdapters(),
+  adapters: createPlatformAdapters(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    if (!(await chrome.permissions.contains({ origins: [url.origin + '/*'] })))
+      throw new PlatformAdapterError('permission');
+    return fetch(input, init);
+  }),
   credentials,
   onSyncProgress: notifyChanges,
 });
@@ -63,6 +71,10 @@ const messageSchema = z.discriminatedUnion('type', [
   z.strictObject({
     channel: z.literal(CHANNEL),
     type: z.literal('page-access'),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('sync-on-open'),
   }),
   z.strictObject({
     channel: z.literal(CHANNEL),
@@ -93,6 +105,14 @@ const messageSchema = z.discriminatedUnion('type', [
   }),
   z.strictObject({
     channel: z.literal(CHANNEL),
+    type: z.literal('set-sync-schedule'),
+    schedule: z.strictObject({
+      enabled: z.boolean(),
+      intervalMinutes: z.number().int().min(1).max(1440).optional(),
+    }),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
     type: z.literal('connect-account'),
     platform,
     token: z.string().min(1).max(4096),
@@ -117,6 +137,7 @@ const messageSchema = z.discriminatedUnion('type', [
     type: z.literal('claim-project'),
     projectId,
     accountId,
+    targetProjectId: projectId.optional(),
   }),
 ]);
 
@@ -179,6 +200,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 function notifyChanges() {
   // No receiver is normal when no extension page is open. Never send personal fields.
   void chrome.runtime.sendMessage({ type: CHANGED }).catch(() => undefined);
+  void reconcileSyncAlarm().catch(() => undefined);
 }
 
 let accessQueue: Promise<void> = Promise.resolve();
@@ -261,6 +283,62 @@ function refreshPageAccess() {
 chrome.permissions.onAdded.addListener(refreshPageAccess);
 chrome.permissions.onRemoved.addListener(refreshPageAccess);
 refreshPageAccess();
+const SYNC_ALARM = 'star-manager-sync';
+let alarmQueue: Promise<void> = Promise.resolve();
+function reconcileSyncAlarm(): Promise<void> {
+  const next = alarmQueue.then(async () => {
+    const snapshot = await application.snapshot();
+    const times: number[] = [];
+    if (snapshot.syncSchedule.enabled && snapshot.syncSchedule.nextRunAt)
+      times.push(Date.parse(snapshot.syncSchedule.nextRunAt));
+    for (const state of Object.values(snapshot.syncs))
+      if (state.status === 'syncing')
+        times.push(
+          state.leaseUntil ? Date.parse(state.leaseUntil) : Date.now(),
+        );
+    const when = Math.min(...times.filter(Number.isFinite));
+    const alarm = await chrome.alarms.get(SYNC_ALARM);
+    if (!Number.isFinite(when)) {
+      if (alarm) await chrome.alarms.clear(SYNC_ALARM);
+    } else if (
+      !alarm ||
+      alarm.scheduledTime !== when ||
+      alarm.periodInMinutes
+    ) {
+      await chrome.alarms.create(SYNC_ALARM, { when });
+    }
+  });
+  alarmQueue = next.catch(() => undefined);
+  return next;
+}
+
+async function resumeBackgroundSync(): Promise<void> {
+  // A fired one-shot alarm must be replaced before joining ongoing sync work.
+  await reconcileSyncAlarm();
+  const { syncSchedule } = await application.snapshot();
+  if (
+    syncSchedule.enabled &&
+    syncSchedule.nextRunAt &&
+    Date.parse(syncSchedule.nextRunAt) <= Date.now()
+  )
+    await application.runScheduledSyncs();
+  else await application.resumeIncompleteSyncs();
+  notifyChanges();
+  await reconcileSyncAlarm();
+}
+
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === SYNC_ALARM)
+    void resumeBackgroundSync().catch(() => undefined);
+});
+chrome.runtime.onStartup.addListener(() => {
+  void resumeBackgroundSync().catch(() => undefined);
+});
+chrome.runtime.onInstalled.addListener(() => {
+  void resumeBackgroundSync().catch(() => undefined);
+});
+// Alarms can be lost on restart; rebuild from durable schedules and leases.
+void reconcileSyncAlarm().catch(() => undefined);
 
 async function handle(
   raw: unknown,
@@ -285,6 +363,9 @@ async function handle(
   switch (message.type) {
     case 'snapshot':
       return application.snapshot();
+    case 'sync-on-open':
+      void application.syncOnOpen().catch(() => undefined);
+      return null;
     case 'page-access':
       return { enabled: platform !== null && (await pageEnabled(platform)) };
     case 'page-preferences':
@@ -354,6 +435,20 @@ async function handle(
       await reconcilePageAccess();
       notifyChanges();
       return null;
+    case 'set-sync-schedule':
+      await application.setSyncSchedule(message.schedule);
+      await reconcileSyncAlarm();
+      notifyChanges();
+      return null;
+    case 'claim-project': {
+      const project = await application.claimProject(
+        message.projectId,
+        message.accountId,
+        message.targetProjectId,
+      );
+      notifyChanges();
+      return { projectId: project.id };
+    }
     case 'connect-account': {
       if (
         !(await chrome.permissions.contains({
@@ -391,14 +486,6 @@ async function handle(
       await application.deleteAccountData(message.accountId);
       notifyChanges();
       return null;
-    case 'claim-project': {
-      const project = await application.claimProject(
-        message.projectId,
-        message.accountId,
-      );
-      notifyChanges();
-      return { projectId: project.id };
-    }
   }
 }
 
@@ -426,4 +513,3 @@ chrome.runtime.onMessage.addListener(
     return true;
   },
 );
-console.log('[DEBUG-71ac] message listener registered');

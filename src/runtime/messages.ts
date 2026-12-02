@@ -5,6 +5,7 @@ import type {
   PlatformAccount,
   Preferences,
   RecordFields,
+  SyncScheduleInput,
 } from '../application/types';
 
 export const CHANNEL = 'star-manager';
@@ -17,6 +18,7 @@ export type AppRequest =
   | { type: 'observe'; observation: PageObservation }
   | { type: 'page-preferences' }
   | { type: 'page-access' }
+  | { type: 'sync-on-open' }
   | { type: 'open-manager' }
   | { type: 'add-project'; url: string }
   | {
@@ -27,11 +29,17 @@ export type AppRequest =
     }
   | { type: 'clear-record'; projectId: string; expectedRevision: number }
   | { type: 'set-preferences'; preferences: Preferences }
+  | { type: 'set-sync-schedule'; schedule: SyncScheduleInput }
   | { type: 'connect-account'; platform: Platform; token: string }
   | { type: 'sync-account'; accountId: string }
   | { type: 'disconnect-account'; accountId: string }
   | { type: 'delete-account-data'; accountId: string }
-  | { type: 'claim-project'; projectId: string; accountId: string };
+  | {
+      type: 'claim-project';
+      projectId: string;
+      accountId: string;
+      targetProjectId?: string;
+    };
 
 export type RpcResult<T> =
   | { ok: true; value: T }
@@ -61,6 +69,8 @@ export interface ResponseValues {
   'save-record': null;
   'clear-record': null;
   'set-preferences': null;
+  'set-sync-schedule': null;
+  'sync-on-open': null;
   'connect-account': PlatformAccount;
   'sync-account': null;
   'disconnect-account': null;
