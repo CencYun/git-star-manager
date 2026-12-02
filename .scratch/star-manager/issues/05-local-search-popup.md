@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 — GitHub 网页备注与本地管理闭环。
 
-**Status:** ready-for-agent
+**Status:** ready-for-human
 
 ## Acceptance criteria
 
