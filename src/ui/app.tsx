@@ -9,12 +9,19 @@ import {
 } from 'react';
 import type {
   AppSnapshot,
+  LocalSearchQuery,
   PageContext,
   Platform,
   StarProject,
 } from '../application/types';
 import { applicationClient } from '../runtime/client';
 import { errorKey, type TranslationKey } from './i18n';
+import {
+  LocalSearchControls,
+  LocalSearchResults,
+  parseLocalSearchQuery,
+  useLocalSearch,
+} from './local-search';
 import { Button, Header, Loading, Notice, PrivacyFooter } from './primitives';
 import { ProjectEditor, type EditorHandle } from './project-editor';
 import { useConfirmation } from './confirmation';
@@ -502,24 +509,51 @@ function RecentProjects({
   );
 }
 
+function readManagerSearch(): {
+  query?: LocalSearchQuery;
+  error: TranslationKey | null;
+} {
+  const raw = new URLSearchParams(window.location.search).get('search');
+  if (raw === null) return { error: null };
+  try {
+    return { query: parseLocalSearchQuery(raw), error: null };
+  } catch {
+    return { error: 'searchInvalid' };
+  }
+}
+
 export function Manager() {
   const { snapshot, t, error, refresh, refreshing } = useUI();
   const [selection, setSelection] = useState<string | null>(() =>
     new URLSearchParams(window.location.search).get('project'),
   );
   const [status, setStatus] = useState(false);
-  const [filter, setFilter] = useState<'active' | 'cancelled' | 'all'>(
-    'active',
-  );
+  const [searchInput] = useState(readManagerSearch);
   const editor = useRef<EditorHandle>(null);
   const projects = snapshot?.projects ?? [];
-  const visibleProjects = projects.filter(
-    (item) =>
-      filter === 'all' ||
-      (filter === 'cancelled'
-        ? item.starState === 'not-starred'
-        : item.starState !== 'not-starred'),
-  );
+  const search = useLocalSearch({
+    snapshot,
+    initialQuery: searchInput.query,
+    initialError: searchInput.error,
+    beforeQueryChange: async (preview) =>
+      !selection ||
+      preview.projectIds.includes(selection) ||
+      !editor.current ||
+      (await editor.current.canLeave()),
+    onQueryChange: (query, result) => {
+      const url = new URL(window.location.href);
+      if (selection && !result.projectIds.includes(selection)) {
+        const nextId = result.projectIds[0] ?? null;
+        setSelection(nextId);
+        if (nextId) url.searchParams.set('project', nextId);
+        else url.searchParams.delete('project');
+      }
+      url.searchParams.set('search', JSON.stringify(query));
+      window.history.replaceState(null, '', url);
+      setStatus(false);
+    },
+  });
+  const visibleProjects = search.result?.projects ?? [];
   const project =
     projects.find((item) => item.id === selection) ??
     (selection === null ? visibleProjects[0] : undefined);
@@ -542,26 +576,6 @@ export function Manager() {
       window.history.replaceState(null, '', url);
       setStatus(false);
     }
-  }
-  async function changeFilter(next: typeof filter) {
-    if (next === filter) return;
-    const matches = projects.filter(
-      (item) =>
-        next === 'all' ||
-        (next === 'cancelled'
-          ? item.starState === 'not-starred'
-          : item.starState !== 'not-starred'),
-    );
-    if (project && !matches.some((item) => item.id === project.id)) {
-      if (editor.current && !(await editor.current.canLeave())) return;
-      const nextId = matches[0]?.id ?? null;
-      setSelection(nextId);
-      const url = new URL(window.location.href);
-      if (nextId) url.searchParams.set('project', nextId);
-      else url.searchParams.delete('project');
-      window.history.replaceState(null, '', url);
-    }
-    setFilter(next);
   }
   async function refreshList() {
     await refresh();
@@ -612,118 +626,119 @@ export function Manager() {
         {!snapshot ? (
           !error && <Loading />
         ) : (
-          <div className="sm-workspace">
-            <aside className="sm-sidebar" aria-label={t.library}>
-              <div className="sm-list-heading">
-                <h2>{t.library}</h2>
-                <span className="sm-count">
-                  {visibleProjects.length} {t.projects}
-                </span>
-              </div>
-              <label className="sm-library-filter">
-                {t.libraryFilter}
-                <select
-                  value={filter}
-                  onChange={(event) =>
-                    void changeFilter(event.target.value as typeof filter)
-                  }
-                >
-                  <option value="active">{t.filterActive}</option>
-                  <option value="cancelled">{t.filterCancelled}</option>
-                  <option value="all">{t.filterAll}</option>
-                </select>
-              </label>
-              {visibleProjects.length ? (
-                <ul className="sm-project-list">
-                  {visibleProjects.map((item) => (
-                    <li key={item.id}>
-                      <button
-                        className={`sm-project-choice ${project?.id === item.id ? 'is-selected' : ''}`}
-                        aria-current={
-                          project?.id === item.id ? 'true' : undefined
-                        }
-                        onClick={() => select(item.id)}
-                      >
-                        <span className="sm-project-choice-name">
-                          {item.repository.owner}/{item.repository.name}
-                        </span>
-                        <span className="sm-project-choice-scope">
-                          <span className="sm-badge">
-                            {t[item.repository.platform]}
-                          </span>{' '}
-                          {projectScopeLabel(item.scope, t)}
-                        </span>
-                        <span className="sm-project-choice-preview">
-                          {item.record.note ||
-                            item.record.explanation ||
-                            (item.starState === 'not-starred'
-                              ? t.starCancelled
-                              : item.starState === 'unconfirmed'
-                                ? t.unverified
-                                : item.starState === 'api-confirmed'
-                                  ? t.apiConfirmed
-                                  : t.apiPending)}
-                        </span>
-                        {item.record.tags.length > 0 && (
-                          <span className="sm-list-tags">
-                            {item.record.tags.slice(0, 3).map((tag) => (
-                              <span className="sm-tag" key={tag}>
-                                {tag}
-                              </span>
-                            ))}
-                            {item.record.tags.length > 3 && (
-                              <span>+{item.record.tags.length - 3}</span>
-                            )}
+          <>
+            <LocalSearchControls state={search} snapshot={snapshot} />
+            <div className="sm-workspace">
+              <aside className="sm-sidebar" aria-label={t.library}>
+                <div className="sm-list-heading">
+                  <h2>{t.library}</h2>
+                  {search.result && !search.loading && !search.error && (
+                    <span className="sm-count">
+                      {search.result.total} {t.projects}
+                    </span>
+                  )}
+                </div>
+                {search.error ? null : search.loading ? (
+                  <p className="sm-help sm-sidebar-message" role="status">
+                    {t.searching}
+                  </p>
+                ) : visibleProjects.length ? (
+                  <ul className="sm-project-list" aria-busy={search.loading}>
+                    {visibleProjects.map((item) => (
+                      <li key={item.id}>
+                        <button
+                          className={`sm-project-choice ${project?.id === item.id ? 'is-selected' : ''}`}
+                          aria-current={
+                            project?.id === item.id ? 'true' : undefined
+                          }
+                          onClick={() => void select(item.id)}
+                        >
+                          <span className="sm-project-choice-name">
+                            {item.repository.owner}/{item.repository.name}
                           </span>
-                        )}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="sm-sidebar-empty">
-                  <FolderOpen aria-hidden="true" size={26} />
-                  <span>
-                    {projects.length ? t.noFilterMatches : t.emptyAlternative}
-                  </span>
-                </div>
-              )}
-              <AddProject onAdd={select} />
-            </aside>
-            <section className="sm-detail-panel">
-              {project &&
-                !visibleProjects.some((item) => item.id === project.id) && (
-                  <Notice>{t.hiddenSelectedProject}</Notice>
+                          <span className="sm-project-choice-scope">
+                            <span className="sm-badge">
+                              {t[item.repository.platform]}
+                            </span>{' '}
+                            {projectScopeLabel(item.scope, t)}
+                          </span>
+                          <span className="sm-project-choice-preview">
+                            {item.record.note ||
+                              item.record.explanation ||
+                              (item.starState === 'not-starred'
+                                ? t.starCancelled
+                                : item.starState === 'unconfirmed'
+                                  ? t.unverified
+                                  : item.starState === 'api-confirmed'
+                                    ? t.apiConfirmed
+                                    : t.apiPending)}
+                          </span>
+                          {item.record.tags.length > 0 && (
+                            <span className="sm-list-tags">
+                              {item.record.tags.slice(0, 3).map((tag) => (
+                                <span className="sm-tag" key={tag}>
+                                  {tag}
+                                </span>
+                              ))}
+                              {item.record.tags.length > 3 && (
+                                <span>+{item.record.tags.length - 3}</span>
+                              )}
+                            </span>
+                          )}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="sm-sidebar-empty" role="status">
+                    <FolderOpen aria-hidden="true" size={26} />
+                    <span>
+                      {search.error
+                        ? t[search.error]
+                        : search.result
+                          ? t.searchNoMatches
+                          : t.emptyAlternative}
+                    </span>
+                  </div>
                 )}
-              {project ? (
-                <ProjectEditor
-                  key={project.id}
-                  ref={editor}
-                  project={project}
-                  onClaimed={(id) => {
-                    setSelection(id);
-                    const url = new URL(window.location.href);
-                    url.searchParams.set('project', id);
-                    window.history.replaceState(null, '', url);
-                  }}
-                />
-              ) : selection ? (
-                <div className="sm-empty-state">
-                  <Notice>{t.missingProject}</Notice>
-                </div>
-              ) : (
-                <div className="sm-empty-state">
-                  <span className="sm-empty-symbol">
-                    <Star aria-hidden="true" size={32} />
-                  </span>
-                  <h2>{t.emptyTitle}</h2>
-                  <p>{t.emptyBody}</p>
-                  <p className="sm-workflow">{t.localWorkflow}</p>
-                  <p className="sm-help">{t.emptyAlternative}</p>
-                </div>
-              )}
-            </section>
-          </div>
+                <AddProject onAdd={select} />
+              </aside>
+              <section className="sm-detail-panel">
+                {project &&
+                  search.result &&
+                  !visibleProjects.some((item) => item.id === project.id) && (
+                    <Notice>{t.hiddenSelectedProject}</Notice>
+                  )}
+                {project ? (
+                  <ProjectEditor
+                    key={project.id}
+                    ref={editor}
+                    project={project}
+                    onClaimed={(id) => {
+                      setSelection(id);
+                      const url = new URL(window.location.href);
+                      url.searchParams.set('project', id);
+                      window.history.replaceState(null, '', url);
+                    }}
+                  />
+                ) : selection ? (
+                  <div className="sm-empty-state">
+                    <Notice>{t.missingProject}</Notice>
+                  </div>
+                ) : (
+                  <div className="sm-empty-state">
+                    <span className="sm-empty-symbol">
+                      <Star aria-hidden="true" size={32} />
+                    </span>
+                    <h2>{t.emptyTitle}</h2>
+                    <p>{t.emptyBody}</p>
+                    <p className="sm-workflow">{t.localWorkflow}</p>
+                    <p className="sm-help">{t.emptyAlternative}</p>
+                  </div>
+                )}
+              </section>
+            </div>
+          </>
         )}
       </main>
       <PrivacyFooter />
@@ -791,6 +806,10 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
       setContextLoading(false);
     }
   }, [refresh]);
+  const popupSearch = useLocalSearch({
+    snapshot,
+    enabled: mode === 'popup',
+  });
   useEffect(() => {
     if (mode === 'popup') void loadCurrent();
   }, [mode, loadCurrent]);
@@ -834,17 +853,26 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
     };
   }, [mode, parentOrigin, closeEditor]);
 
-  async function openManager() {
+  async function openManager(query?: LocalSearchQuery) {
     if (editor.current && !(await editor.current.canLeave())) return;
     setOpening(true);
     setContextError(null);
     try {
-      await applicationClient.openManager(project?.id);
+      await applicationClient.openManager(
+        query ? undefined : project?.id,
+        query,
+      );
     } catch (cause) {
       setContextError(errorKey(cause));
     } finally {
       setOpening(false);
     }
+  }
+
+  async function openFullSearch() {
+    const query = popupSearch.result?.query;
+    if (!query) return;
+    await openManager(query);
   }
 
   const reason = context?.reason;
@@ -902,6 +930,21 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
               {t.retry}
             </Button>
           </Notice>
+        )}
+        {mode === 'popup' && snapshot && (
+          <>
+            <LocalSearchControls
+              state={popupSearch}
+              snapshot={snapshot}
+              mode="popup"
+              onOpenFullResults={openFullSearch}
+            />
+            <LocalSearchResults
+              state={popupSearch}
+              selectedId={projectId ?? null}
+              onSelect={selectRecent}
+            />
+          </>
         )}
         {waiting ? (
           !(error || contextError) && <Loading />

@@ -164,6 +164,44 @@ describe('extension runtime lifecycle boundary', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it('returns exact local search results only to extension pages and visibly rejects unsupported queries', async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal('fetch', fetcher);
+    const runtime = await boot();
+    const created = await runtime.rpc<{ projectId: string }>({
+      type: 'add-project',
+      url: 'https://github.com/local/search-fixture',
+    });
+    if (!created.ok) throw new Error(created.code);
+    await runtime.rpc({
+      type: 'save-record',
+      projectId: created.value.projectId,
+      fields: { note: 'offline marker', explanation: '', tags: ['exact'] },
+      expectedRevision: 0,
+    });
+    expect(
+      await runtime.rpc({
+        type: 'search',
+        query: { text: 'offline', tags: ['exact'], starState: 'unconfirmed' },
+      }),
+    ).toMatchObject({
+      ok: true,
+      value: {
+        projectIds: [created.value.projectId],
+        total: 1,
+        query: { text: 'offline', starState: 'unconfirmed', tags: ['exact'] },
+        completeness: { incomplete: true },
+      },
+    });
+    expect(
+      await runtime.rpc({ type: 'search', query: { fields: ['readme'] } }),
+    ).toEqual({ ok: false, code: 'invalid' });
+    expect(
+      await runtime.rpc({ type: 'search', query: { semantic: true } }),
+    ).toEqual({ ok: false, code: 'invalid' });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('rejects account data and background scheduling requests from content scripts', async () => {
     const runtime = await boot();
     const page = {
@@ -187,6 +225,7 @@ describe('extension runtime lifecycle boundary', () => {
     };
     for (const message of [
       { type: 'snapshot' },
+      { type: 'search', query: {} },
       { type: 'sync-on-open' },
       { type: 'set-sync-schedule', schedule: { enabled: true } },
     ])

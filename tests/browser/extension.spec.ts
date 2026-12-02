@@ -186,6 +186,9 @@ test('saved local content and preferences survive a full browser restart', async
     await context.setOffline(true);
     const reopened = await context.newPage();
     await reopened.goto(managerUrl);
+    await reopened
+      .getByLabel('Library filter', { exact: true })
+      .selectOption('unconfirmed');
     await expect(
       reopened.getByRole('textbox', { name: 'Note', exact: true }),
     ).toHaveValue('Survives a browser restart');
@@ -221,7 +224,7 @@ test('two editors preserve a stale draft and require explicit comparison before 
   await first.getByRole('button', { name: 'Save record', exact: true }).click();
   await expect(first.getByText('Saved locally', { exact: true })).toBeVisible();
   const second = await context.newPage();
-  await second.goto(managerUrl);
+  await second.goto(first.url());
   await expect(
     second.getByRole('textbox', { name: 'Note', exact: true }),
   ).toHaveValue('Original note');

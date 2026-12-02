@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createApplication } from '../application/application';
+import { localSearchQuerySchema } from '../application/local-search';
 import {
   PlatformAdapterError,
   type CredentialStore,
@@ -59,6 +60,11 @@ const accountId = z.string().uuid();
 const platform = z.enum(['github', 'gitee']);
 const messageSchema = z.discriminatedUnion('type', [
   z.strictObject({ channel: z.literal(CHANNEL), type: z.literal('snapshot') }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('search'),
+    query: localSearchQuerySchema,
+  }),
   z.strictObject({
     channel: z.literal(CHANNEL),
     type: z.literal('observe'),
@@ -363,6 +369,8 @@ async function handle(
   switch (message.type) {
     case 'snapshot':
       return application.snapshot();
+    case 'search':
+      return application.search(message.query);
     case 'sync-on-open':
       void application.syncOnOpen().catch(() => undefined);
       return null;

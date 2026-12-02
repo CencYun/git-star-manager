@@ -1,3 +1,4 @@
+import { localSearchQuerySchema, searchSnapshot } from './local-search';
 import type {
   AccountSyncError,
   AccountSyncState,
@@ -1597,6 +1598,10 @@ export function createApplication(
           };
         },
       );
+    },
+    async search(input) {
+      const query = validated(localSearchQuerySchema, input);
+      return searchSnapshot(await this.snapshot(), query);
     },
     preferences() {
       return transaction(['settings'], 'readonly', loadPreferences);

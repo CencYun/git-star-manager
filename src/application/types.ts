@@ -96,6 +96,54 @@ export interface AppSnapshot {
   syncSchedule: SyncSchedule;
 }
 
+export type LocalSearchField =
+  | 'name'
+  | 'owner'
+  | 'path'
+  | 'platformDescription'
+  | 'topics'
+  | 'note'
+  | 'explanation'
+  | 'tags';
+
+export interface LocalSearchQuery {
+  text?: string;
+  fields?: LocalSearchField[];
+  platform?: Platform;
+  accountId?: string;
+  starState?: 'active' | 'cancelled' | 'unconfirmed' | 'all';
+  tags?: string[];
+  hasNote?: boolean;
+  hasExplanation?: boolean;
+  availability?: 'available' | 'unknown' | 'inaccessible';
+  sort?: 'starred-desc' | 'modified-desc' | 'updated-desc' | 'name-asc';
+}
+
+export type AppliedLocalSearchQuery = LocalSearchQuery &
+  Required<
+    Pick<LocalSearchQuery, 'text' | 'fields' | 'starState' | 'tags' | 'sort'>
+  >;
+
+export interface LocalSearchSource {
+  platform: Platform;
+  scope: ProjectScope;
+  status: AccountSyncState['status'] | 'not-synced';
+  lastSuccessfulAt: string | null;
+  incomplete: boolean;
+}
+
+export interface LocalSearchResult {
+  projects: StarProject[];
+  projectIds: string[];
+  total: number;
+  query: AppliedLocalSearchQuery;
+  coverage: LocalSearchField[];
+  completeness: {
+    incomplete: boolean;
+    sources: LocalSearchSource[];
+  };
+}
+
 /** Only confirmed page Star states cross this seam. No HTML or credentials. */
 export interface PageObservation {
   url: string;
@@ -113,6 +161,7 @@ export interface PageContext {
 
 export interface StarManagementApplication {
   snapshot(): Promise<AppSnapshot>;
+  search(query: LocalSearchQuery): Promise<LocalSearchResult>;
   preferences(): Promise<Preferences>;
   observe(
     observation: PageObservation,

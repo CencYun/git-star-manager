@@ -43,6 +43,11 @@ export const applicationClient: ApplicationClient = {
     return () => listeners.delete(listener);
   },
   refresh,
+  async search(query) {
+    return extension
+      ? request({ type: 'search', query })
+      : (await local()).search(query);
+  },
   async addProject(url) {
     const projectId = extension
       ? (await request({ type: 'add-project', url })).projectId
@@ -178,10 +183,11 @@ export const applicationClient: ApplicationClient = {
       return { projectId: null, reason: 'unrecognized' };
     }
   },
-  async openManager(projectId) {
-    const path =
-      'manager.html' +
-      (projectId ? '?project=' + encodeURIComponent(projectId) : '');
+  async openManager(projectId, query) {
+    const params = new URLSearchParams();
+    if (projectId) params.set('project', projectId);
+    if (query) params.set('search', JSON.stringify(query));
+    const path = 'manager.html' + (params.size ? '?' + params.toString() : '');
     if (extension)
       await chrome.tabs.create({ url: chrome.runtime.getURL(path) });
     else window.open(new URL(path, location.href), '_blank', 'noopener');

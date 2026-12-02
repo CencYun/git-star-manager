@@ -183,7 +183,7 @@ test('cancelled Stars hide by default without losing a live draft, remain deep-l
   await expect(
     library.getByRole('button').filter({ hasText: 'smoke/example' }),
   ).toHaveCount(0);
-  await expect(note).toHaveValue('');
+  await expect(note).toHaveCount(0);
 
   await openManager(manager, extensionId, source.id);
   await expect(note).toHaveValue('Draft survives cancellation');
@@ -302,8 +302,12 @@ test('API history, manual matching, availability expiry and nonblocking popup us
     .filter({ has: manager.locator('#token-github') })
     .getByRole('button', { name: 'Connect account', exact: true })
     .click();
+  const accounts = manager.getByRole('region', {
+    name: 'Platform accounts',
+    exact: true,
+  });
   await expect(
-    manager.getByText('GitHub · fixture-user', { exact: true }),
+    accounts.getByText('GitHub · fixture-user', { exact: true }),
   ).toBeVisible();
   const account = (await rpc(manager, { type: 'snapshot' })).accounts.find(
     (item) => item.platform === 'github',

@@ -19,16 +19,25 @@
 5. 在管理页按平台启用或关闭网页备注。Gitee 默认关闭，启用时才申请 `https://gitee.com/*` 可选权限；拒绝授权不启用。关闭增强会清理已有页面入口，撤销站点权限不影响本地记录和管理页。
 6. 在管理页可分别连接多个 GitHub/Gitee 平台账号并手动刷新。Token 由你本地提供，不打包 OAuth secret；扩展仅申请用户点击连接时所需的平台 API host 权限。GitHub 推荐 Fine-grained PAT 的 `Starring: read`，Classic PAT 可不选 scope 读取公开 Star。失败或限流会保留最后成功数据，并提供页数、读取数、时间和错误状态。
 7. Gitee 账号身份可以单独确认，但 Gitee 官方已于 2025-07-03 停用用户 Star 列表 API，因此扩展不能导入 Gitee Star；会明确显示不可同步，不会以网页列表或 GitHub 身份冒充全量结果。建议只给身份 Token `user_info` 权限。当前没有配置 GitHub/Gitee OAuth 登录。
+8. 管理页提供本地精确检索：关键词按空白分词，每个词须命中所选字段之一，不区分大小写；标签筛选采用规范化后的完全匹配，多标签须同时满足。可组合平台、平台账号、Star 状态、有无备注/说明和可访问状态，按最近 Star、最近个人修改、仓库更新时间或名称排序；未知时间排后且不推算。默认只列出页面/API 已确认 Star，手工记录从“未确认 Star”入口查看；深链接仍可打开被筛选隐藏的记录。
+9. 工具栏可快速搜索并打开匹配项目或携带相同条件的完整结果。结果显示实际条件、命中数和各数据来源的最后成功同步时间/完整度；无结果也不代表平台全部收藏中没有匹配项。搜索仅覆盖项目名、Owner、仓库路径、平台描述、Topics、备注、说明和标签，不搜索 README、代码、Issue、Release，无需 AI 或网络。
 
 页面登录名只形成待 API 确认的隔离区域，**不是已连接的平台账号**。GitHub 与 Gitee 即使登录名或稳定仓库 ID 相同也相互隔离；Gitee 不需要 GitHub 账号。登录名不明时按当前浏览器标签页会话隔离，不从列表所属用户、Owner 或相似用户名推断归属；浏览器重启后不自动认领旧记录。旧记录仍保留在独立页。
 
 保存成功后即可离线编辑；取消 Star、关闭弹窗、重启后台及浏览器不会删除已保存的内容。未保存的工具栏草稿不会持久化；浏览器原生关闭弹窗无法拦截，关闭前请点击保存。卸载扩展、删除扩展数据或丢失浏览器配置文件会丢失本地数据；目前尚不提供备份或 AI。
+
+### Local Search Interface
+
+`StarManagementApplication.search(LocalSearchQuery)` 返回 `LocalSearchResult`：真实 `projectIds`、同一快照的 `projects`、`total`、规范化后的 `query`、字段白名单 `coverage` 及按来源分列的 `completeness`。类型在 `src/application/types.ts`，严格运行时校验与执行位于 `src/application/local-search.ts`。扩展页面通过类型化 `{ type: 'search', query }` 消息调用；内容脚本无检索权限。
+
+例如 `{ text: 'offline database', fields: ['note', 'platformDescription'], tags: ['work'], starState: 'active', sort: 'starred-desc' }` 要求两个词分别命中所选字段，且具有完全匹配的 `work` 标签。未知字段、空字段集合、不支持的筛选/排序及不存在或跨平台不匹配的账号均以 `invalid` 拒绝，不能静默放宽查询。
 
 ## 验证
 
 - `npm run check`：TypeScript、ESLint、Prettier 检查。
 - `npm test -- tests/application.test.ts`：应用接口契约（真实 IndexedDB 语义的内存实现，重开数据库、隔离、身份补齐和并发编辑）。
 - `npm test -- tests/page-bridge.test.ts`：GitHub/Gitee 仓库及 Star 列表 DOM Adapter 的识别与安全降级。
+- `npm test -- tests/local-search.test.ts tests/background.test.ts`：结构化本地检索、全部字段/筛选/排序、部分同步、提交后更新与消息权限。
 - `npx playwright install chromium` 后，`npm run build && npm run test:smoke`：加载真实构建扩展，验证网页入口、动态列表、双平台隔离、权限开关、表单保存、重开、后台重启和识别失败。受控平台 DOM fixture 属于浏览器 Adapter seam，不等同于真实登录账号的 Star 验收。
 
 真实平台人工验收步骤见 [浏览器验收](docs/browser-acceptance.md)。本项目不需要云端密钥或自建后端。

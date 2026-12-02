@@ -1,6 +1,8 @@
 import type {
   AppSnapshot,
   PageContext,
+  LocalSearchQuery,
+  LocalSearchResult,
   Platform,
   PlatformAccount,
   Preferences,
@@ -13,6 +15,7 @@ export interface ApplicationClient {
   getSnapshot(): AppSnapshot | null;
   subscribe(listener: () => void): () => void;
   refresh(): Promise<void>;
+  search(query: LocalSearchQuery): Promise<LocalSearchResult>;
   addProject(url: string): Promise<string>;
   saveRecord(
     id: string,
@@ -34,5 +37,5 @@ export interface ApplicationClient {
     targetProjectId?: string,
   ): Promise<string>;
   getCurrentProject(): Promise<PageContext>;
-  openManager(projectId?: string): Promise<void>;
+  openManager(projectId?: string, query?: LocalSearchQuery): Promise<void>;
 }

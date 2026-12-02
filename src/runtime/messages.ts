@@ -1,5 +1,7 @@
 import type {
   AppSnapshot,
+  LocalSearchQuery,
+  LocalSearchResult,
   PageObservation,
   Platform,
   PlatformAccount,
@@ -15,6 +17,7 @@ export const CHANGED = 'star-manager:changed';
 
 export type AppRequest =
   | { type: 'snapshot' }
+  | { type: 'search'; query: LocalSearchQuery }
   | { type: 'observe'; observation: PageObservation }
   | { type: 'page-preferences' }
   | { type: 'page-access' }
@@ -61,6 +64,7 @@ export type RpcResult<T> =
 
 export interface ResponseValues {
   snapshot: AppSnapshot;
+  search: LocalSearchResult;
   observe: { projectId: string | null };
   'page-preferences': Preferences;
   'page-access': { enabled: boolean };
