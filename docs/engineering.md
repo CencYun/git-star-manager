@@ -33,6 +33,7 @@ ESLint 约束 Hooks 和代码错误；Prettier 是唯一格式来源；EditorCon
 6. IndexedDB 事务决定写入顺序和完成时点。成功响应在事务提交之后发送；worker 进程内变量不能作为业务真相。修改 schema 必须提升数据库版本并提供保留旧用户记录的迁移。
 
 7. Local Search Interface 的唯一查询规则位于 `src/application/local-search.ts`，应用接口与扩展消息都严格校验字段/筛选/排序白名单，非法条件可见拒绝；UI 不复制匹配逻辑。每次从同一已提交 IndexedDB 快照检索平台字段、个人记录及来源同步状态，不维护可落后于编辑、同步或未来导入事务的独立索引。完整度按所选平台/账号的全部来源计算，不因关键词无命中而遗漏未同步来源；无来源、待确认身份及未完成同步不能报告完整。
+8. Versioned JSON backup uses an allowlisted schema, excludes credentials/media/conversations, and validates the complete payload before preview or write. Preview is read-only; confirmed import applies personal-field changes and new records in one IndexedDB transaction. Restored platform snapshots are historical, availability is unknown, and account identity remains pending until explicitly claimed.
 
 ## 扩展与隐私
 

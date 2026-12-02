@@ -52,9 +52,7 @@ export const observationSchema = z
       const { platform } = normalizeRepositoryUrl(value.url);
       return (
         value.viewerLogin === null ||
-        (platform === 'github' ? GITHUB_LOGIN : GITEE_LOGIN).test(
-          value.viewerLogin,
-        )
+        isValidPlatformLogin(platform, value.viewerLogin)
       );
     } catch {
       return false;
@@ -93,6 +91,10 @@ const RESERVED_OWNERS = new Set([
 
 const GITHUB_LOGIN = /^[a-z\d][a-z\d-]{0,38}$/i;
 const GITEE_LOGIN = /^[a-z\d][a-z\d_.-]{0,99}$/i;
+
+export function isValidPlatformLogin(platform: Platform, login: string) {
+  return (platform === 'github' ? GITHUB_LOGIN : GITEE_LOGIN).test(login);
+}
 const GITEE_RESERVED_OWNERS: Record<string, true> = {
   about: true,
   account: true,
@@ -161,7 +163,7 @@ export function normalizeRepositoryUrl(value: string) {
     parts.length !== 2 ||
     !owner ||
     !name ||
-    !(platform === 'github' ? GITHUB_LOGIN : GITEE_LOGIN).test(owner) ||
+    !isValidPlatformLogin(platform, owner) ||
     (platform === 'github'
       ? RESERVED_OWNERS.has(owner.toLowerCase())
       : GITEE_RESERVED_OWNERS[owner.toLowerCase()] === true) ||

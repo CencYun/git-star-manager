@@ -1,4 +1,11 @@
 import type {
+  BackupDocument,
+  BackupImportResult,
+  BackupMergeStrategy,
+  BackupPreview,
+  BackupScopeSelection,
+} from '../application/types';
+import type {
   AppSnapshot,
   LocalSearchQuery,
   LocalSearchResult,
@@ -17,6 +24,9 @@ export const CHANGED = 'star-manager:changed';
 
 export type AppRequest =
   | { type: 'snapshot' }
+  | { type: 'backup-export'; scopes: BackupScopeSelection[] }
+  | { type: 'backup-preview'; document: unknown; strategy: BackupMergeStrategy }
+  | { type: 'backup-import'; document: unknown; strategy: BackupMergeStrategy }
   | { type: 'search'; query: LocalSearchQuery }
   | { type: 'observe'; observation: PageObservation }
   | { type: 'page-preferences' }
@@ -63,6 +73,9 @@ export type RpcResult<T> =
     };
 
 export interface ResponseValues {
+  'backup-export': BackupDocument;
+  'backup-preview': BackupPreview;
+  'backup-import': BackupImportResult;
   snapshot: AppSnapshot;
   search: LocalSearchResult;
   observe: { projectId: string | null };

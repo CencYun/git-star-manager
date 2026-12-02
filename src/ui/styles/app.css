@@ -358,6 +358,55 @@
     color: var(--sm-danger);
     font-size: var(--sm-text-sm);
   }
+  .sm-backup-scopes {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.55rem 1rem;
+    min-width: 0;
+    border: 1px solid var(--sm-border);
+    border-radius: var(--sm-radius-sm);
+    padding: 0.75rem;
+  }
+  .sm-backup-scopes label {
+    display: flex;
+    align-items: center;
+    gap: 0.45rem;
+    font-size: var(--sm-text-sm);
+    overflow-wrap: anywhere;
+  }
+  .sm-backup-scopes input {
+    width: auto;
+    min-width: 0;
+    padding: 0;
+  }
+  .sm-backup-file,
+  .sm-backup-strategy {
+    display: grid;
+    gap: 0.4rem;
+    font-size: var(--sm-text-sm);
+  }
+  .sm-backup-file input {
+    max-width: 100%;
+    font-size: var(--sm-text-sm);
+  }
+  .sm-backup-preview {
+    display: grid;
+    gap: 0.65rem;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .sm-backup-preview ul {
+    display: grid;
+    gap: 0.55rem;
+    max-height: 28rem;
+    overflow: auto;
+    padding-left: 1.25rem;
+  }
+  .sm-backup-preview li {
+    min-width: 0;
+    padding: 0.4rem 0;
+    border-bottom: 1px solid var(--sm-border);
+  }
   .sm-claim {
     display: grid;
     gap: 0.65rem;

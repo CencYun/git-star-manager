@@ -9,11 +9,15 @@ import {
 } from 'react';
 import type {
   AppSnapshot,
+  BackupMergeStrategy,
+  BackupPreview,
+  BackupScopeSelection,
   LocalSearchQuery,
   PageContext,
   Platform,
   StarProject,
 } from '../application/types';
+import { MAX_BACKUP_BYTES } from '../application/backup';
 import { applicationClient } from '../runtime/client';
 import { errorKey, type TranslationKey } from './i18n';
 import {
@@ -450,6 +454,277 @@ function AccountSyncControls() {
   );
 }
 
+function BackupControls({ snapshot }: { snapshot: AppSnapshot }) {
+  const { t } = useUI();
+  const { confirm, confirmation } = useConfirmation();
+  const [selectedScopes, setSelectedScopes] = useState<string[] | null>(null);
+  const [document, setDocument] = useState<unknown>(null);
+  const [strategy, setStrategy] = useState<BackupMergeStrategy>('merge-fields');
+  const [preview, setPreview] = useState<BackupPreview | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const scopes = useMemo(() => {
+    const entries = new Map<
+      string,
+      { selection: BackupScopeSelection; label: string }
+    >();
+    for (const project of snapshot.projects) {
+      const platform = project.repository.platform;
+      const selection: BackupScopeSelection =
+        project.scope.kind === 'platform-account'
+          ? {
+              platform,
+              kind: 'platform-account',
+              accountId: project.scope.accountId,
+            }
+          : project.scope.kind === 'pending-account'
+            ? {
+                platform,
+                kind: 'pending-account',
+                login: project.scope.login,
+                ...(project.scope.platformUserId
+                  ? { platformUserId: project.scope.platformUserId }
+                  : {}),
+              }
+            : { platform, kind: 'unclaimed', id: project.scope.id };
+      const key = JSON.stringify(selection);
+      entries.set(key, {
+        selection,
+        label: `${t[platform]} · ${projectScopeLabel(project.scope, t)}`,
+      });
+    }
+    return [...entries.entries()].map(([key, value]) => ({ key, ...value }));
+  }, [snapshot.projects, t]);
+
+  async function exportSelected() {
+    const selection = scopes
+      .filter(
+        (scope) =>
+          selectedScopes === null || selectedScopes.includes(scope.key),
+      )
+      .map((scope) => scope.selection);
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const backup = await applicationClient.exportBackup(selection);
+      const url = URL.createObjectURL(
+        new Blob([JSON.stringify(backup)], { type: 'application/json' }),
+      );
+      const link = window.document.createElement('a');
+      link.href = url;
+      link.download = `star-manager-backup-${new Date().toISOString().slice(0, 10)}.json`;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+      setStatus(t.backupExportDone);
+    } catch (cause) {
+      setError(
+        cause instanceof Error && cause.message === 'invalid'
+          ? t.backupInvalid
+          : t[errorKey(cause)],
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function readBackup(file: File) {
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    setPreview(null);
+    try {
+      if (file.size > MAX_BACKUP_BYTES) throw new Error('invalid');
+      const parsed: unknown = JSON.parse(await file.text());
+      const next = await applicationClient.previewBackup(parsed, strategy);
+      setDocument(parsed);
+      setPreview(next);
+    } catch (cause) {
+      setDocument(null);
+      setError(
+        cause instanceof SyntaxError ||
+          (cause instanceof Error && cause.message === 'invalid')
+          ? t.backupInvalid
+          : t[errorKey(cause)],
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function changeStrategy(next: BackupMergeStrategy) {
+    setStrategy(next);
+    if (document === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setPreview(await applicationClient.previewBackup(document, next));
+    } catch (cause) {
+      setPreview(null);
+      setError(
+        cause instanceof Error && cause.message === 'invalid'
+          ? t.backupInvalid
+          : t[errorKey(cause)],
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function importConfirmed() {
+    if (
+      document === null ||
+      !preview ||
+      !(await confirm(t.backupImportConfirm))
+    )
+      return;
+    setBusy(true);
+    setError(null);
+    setStatus(null);
+    try {
+      const result = await applicationClient.importBackup(document, strategy);
+      setStatus(
+        `${t.backupImportDone}: ${result.added} ${t.backupAdded}, ${result.updated} ${t.backupUpdated}, ${result.ambiguous} ${t.backupAmbiguous}`,
+      );
+      setDocument(null);
+      setPreview(null);
+    } catch (cause) {
+      setError(
+        cause instanceof Error && cause.message === 'invalid'
+          ? t.backupInvalid
+          : t[errorKey(cause)],
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="sm-accounts sm-backup" aria-labelledby="backup-title">
+      <h2 id="backup-title">{t.backupTitle}</h2>
+      <p className="sm-help">{t.backupHelp}</p>
+      <fieldset
+        className="sm-backup-scopes"
+        disabled={busy || scopes.length === 0}
+      >
+        <legend>{t.backupScopes}</legend>
+        {scopes.map((scope) => (
+          <label key={scope.key}>
+            <input
+              type="checkbox"
+              checked={
+                selectedScopes === null || selectedScopes.includes(scope.key)
+              }
+              onChange={() =>
+                setSelectedScopes((current) => {
+                  const values = new Set(
+                    current ?? scopes.map((item) => item.key),
+                  );
+                  if (values.has(scope.key)) values.delete(scope.key);
+                  else values.add(scope.key);
+                  return [...values];
+                })
+              }
+            />
+            {scope.label}
+          </label>
+        ))}
+        {!scopes.length && <p className="sm-help">{t.backupNoScopes}</p>}
+      </fieldset>
+      <div className="sm-button-row">
+        <Button
+          disabled={busy || scopes.length === 0 || selectedScopes?.length === 0}
+          onClick={() => void exportSelected()}
+        >
+          {t.backupExport}
+        </Button>
+        <label className="sm-backup-file">
+          {t.backupChooseFile}
+          <input
+            type="file"
+            accept="application/json,.json"
+            disabled={busy}
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file) void readBackup(file);
+            }}
+          />
+        </label>
+      </div>
+      {document !== null && (
+        <>
+          <label className="sm-backup-strategy">
+            {t.backupStrategy}
+            <select
+              value={strategy}
+              disabled={busy}
+              onChange={(event) =>
+                void changeStrategy(event.target.value as BackupMergeStrategy)
+              }
+            >
+              <option value="keep-local">{t.backupKeepLocal}</option>
+              <option value="use-import">{t.backupUseImport}</option>
+              <option value="merge-fields">{t.backupMergeFields}</option>
+            </select>
+          </label>
+          {preview && (
+            <div className="sm-backup-preview" aria-label={t.backupPreview}>
+              <p>
+                {t.backupVersion}: {preview.version} · {t.backupAdded}:{' '}
+                {preview.counts.added} · {t.backupMatched}:{' '}
+                {preview.counts.matched} · {t.backupAmbiguous}:{' '}
+                {preview.counts.ambiguous}
+              </p>
+              <ul>
+                {preview.items.map((item) => (
+                  <li key={item.index}>
+                    <strong>
+                      {item.repository.owner}/{item.repository.name}
+                    </strong>{' '}
+                    ·{' '}
+                    {item.status === 'new'
+                      ? t.backupNew
+                      : item.status === 'matched'
+                        ? t.backupMatched
+                        : t.backupAmbiguous}
+                    {item.reason === 'tags-limit' && (
+                      <p className="sm-help">{t.backupTagLimit}</p>
+                    )}
+                    {item.differences.map((difference) => (
+                      <p className="sm-help" key={difference.field}>
+                        {t[difference.field]} · {t.backupLocal}:{' '}
+                        {JSON.stringify(difference.local)} · {t.backupImported}:{' '}
+                        {JSON.stringify(difference.imported)} · {t.backupResult}
+                        : {JSON.stringify(difference.result)}
+                      </p>
+                    ))}
+                  </li>
+                ))}
+              </ul>
+              <Button
+                variant="primary"
+                disabled={busy}
+                onClick={() => void importConfirmed()}
+              >
+                {t.backupConfirmImport}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+      {error && <Notice danger>{error}</Notice>}
+      {status && (
+        <p className="sm-help" role="status">
+          {status}
+        </p>
+      )}
+      {confirmation}
+    </section>
+  );
+}
+
 function RecentProjects({
   title,
   projects,
@@ -610,6 +885,7 @@ export function Manager() {
         {snapshot && <PageEnhancementControls />}
         {snapshot && <AccountSyncControls />}
         {snapshot && <SyncScheduleControls />}
+        {snapshot && <BackupControls snapshot={snapshot} />}
         {error && (
           <Notice danger>
             {t[error]}

@@ -1,5 +1,5 @@
 import 'fake-indexeddb/auto';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApplication } from '../src/application/application';
 import type {
   PageObservation,
@@ -43,6 +43,363 @@ afterEach(async () => {
 });
 
 describe('Star Management Application', () => {
+  it('previews a selected backup scope without writes and merges only after confirmation', async () => {
+    const source = application();
+    const sourceProject = await observed(
+      source,
+      observation({ stableId: '501' }),
+    );
+    await source.saveRecord(
+      sourceProject.id,
+      {
+        note: 'Imported note',
+        explanation: 'Imported explanation',
+        tags: ['local', 'shared'],
+      },
+      0,
+    );
+    const document = await source.exportBackup([
+      { platform: 'github', kind: 'pending-account', login: 'alice' },
+    ]);
+
+    const target = application();
+    const targetProject = await observed(
+      target,
+      observation({
+        stableId: '501',
+        url: 'https://github.com/renamed/project',
+      }),
+    );
+    await target.saveRecord(
+      targetProject.id,
+      { note: '', explanation: 'Keep this', tags: ['shared', 'target'] },
+      0,
+    );
+    const preview = await target.previewBackup(document, 'merge-fields');
+    expect(preview).toMatchObject({
+      counts: { added: 0, matched: 1, ambiguous: 0 },
+      items: [
+        {
+          status: 'matched',
+          result: {
+            note: 'Imported note',
+            explanation: 'Keep this',
+            tags: ['shared', 'target', 'local'],
+          },
+        },
+      ],
+    });
+    expect(
+      (await target.previewBackup(document, 'keep-local')).items[0]?.result,
+    ).toEqual({
+      note: '',
+      explanation: 'Keep this',
+      tags: ['shared', 'target'],
+    });
+    expect(
+      (await target.previewBackup(document, 'use-import')).items[0]?.result,
+    ).toEqual({
+      note: 'Imported note',
+      explanation: 'Imported explanation',
+      tags: ['local', 'shared'],
+    });
+    expect((await target.snapshot()).projects[0]?.record).toMatchObject({
+      note: '',
+      explanation: 'Keep this',
+      tags: ['shared', 'target'],
+      revision: 1,
+    });
+
+    await target.importBackup(document, 'merge-fields');
+    expect((await target.snapshot()).projects[0]?.record).toMatchObject({
+      note: 'Imported note',
+      explanation: 'Keep this',
+      tags: ['shared', 'target', 'local'],
+      revision: 2,
+    });
+    expect((await target.snapshot()).projects[0]?.repository.url).toBe(
+      'https://github.com/renamed/project',
+    );
+  });
+  it('excludes non-backup state and rejects future versions without touching local records', async () => {
+    const source = application();
+    const project = await observed(source, observation({ stableId: '701' }));
+    await source.saveRecord(
+      project.id,
+      { note: 'Portable', explanation: 'Personal', tags: ['saved'] },
+      0,
+    );
+    const document = await source.exportBackup([
+      { platform: 'github', kind: 'pending-account', login: 'alice' },
+    ]);
+    expect(document.projects).toHaveLength(1);
+    expect(JSON.stringify(document)).not.toMatch(
+      /token|credential|conversation|image/i,
+    );
+
+    const target = application();
+    await expect(
+      target.previewBackup({ ...document, version: 2 }, 'merge-fields'),
+    ).rejects.toThrow('invalid');
+    await expect(
+      target.previewBackup(
+        {
+          ...document,
+          projects: [{ ...document.projects[0], extra: 'secret' }],
+        },
+        'merge-fields',
+      ),
+    ).rejects.toThrow('invalid');
+    await expect(
+      target.previewBackup(
+        {
+          ...document,
+          projects: [
+            {
+              ...document.projects[0]!,
+              scope: { kind: 'unclaimed', id: '  ' },
+            },
+          ],
+        },
+        'merge-fields',
+      ),
+    ).rejects.toThrow('invalid');
+    expect((await target.snapshot()).projects).toEqual([]);
+  });
+
+  it('does not merge the same stable repository across pending account identities', async () => {
+    const source = application();
+    const bob = await observed(
+      source,
+      observation({ stableId: '801', viewerLogin: 'bob' }),
+    );
+    await source.saveRecord(
+      bob.id,
+      { note: 'Bob only', explanation: '', tags: [] },
+      0,
+    );
+    const document = await source.exportBackup([
+      { platform: 'github', kind: 'pending-account', login: 'bob' },
+    ]);
+
+    const target = application();
+    const alice = await observed(
+      target,
+      observation({ stableId: '801', viewerLogin: 'alice' }),
+    );
+    const preview = await target.previewBackup(document, 'merge-fields');
+    expect(preview.counts).toEqual({ added: 1, matched: 0, ambiguous: 0 });
+    const imported = await target.importBackup(document, 'merge-fields');
+    expect(imported.added).toBe(1);
+    expect((await target.snapshot()).projects).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          id: alice.id,
+          record: expect.objectContaining({ note: '' }),
+        }),
+        expect.objectContaining({
+          record: expect.objectContaining({ note: 'Bob only' }),
+        }),
+      ]),
+    );
+  });
+  it('reports stable-ID conflicts at a matching URL without changing local records', async () => {
+    const source = application();
+    const importedProject = await observed(
+      source,
+      observation({
+        url: 'https://github.com/owner/ambiguous',
+        stableId: '903',
+      }),
+    );
+    await source.saveRecord(
+      importedProject.id,
+      { note: 'Imported', explanation: '', tags: [] },
+      0,
+    );
+    const document = await source.exportBackup([
+      { platform: 'github', kind: 'pending-account', login: 'alice' },
+    ]);
+    const target = application();
+    const localProject = await observed(
+      target,
+      observation({
+        url: 'https://github.com/owner/ambiguous',
+        stableId: '901',
+      }),
+    );
+    await target.saveRecord(
+      localProject.id,
+      { note: 'First', explanation: '', tags: [] },
+      0,
+    );
+
+    const preview = await target.previewBackup(document, 'use-import');
+    expect(preview.counts).toEqual({ added: 0, matched: 0, ambiguous: 1 });
+    expect(await target.importBackup(document, 'use-import')).toMatchObject({
+      ambiguous: 1,
+      updated: 0,
+      added: 0,
+    });
+    expect(
+      (await target.snapshot()).projects.map((item) => item.record.note),
+    ).toEqual(['First']);
+  });
+
+  it('restores platform-account data as pending and does not create or authorize accounts', async () => {
+    const source = application();
+    const project = await observed(source, observation());
+    const backup = await source.exportBackup([
+      { platform: 'github', kind: 'pending-account', login: 'alice' },
+    ]);
+    const document = {
+      ...backup,
+      projects: [
+        {
+          ...backup.projects[0]!,
+          scope: {
+            kind: 'platform-account' as const,
+            login: 'alice',
+            platformUserId: '100',
+          },
+        },
+      ],
+    };
+    const target = application();
+    await target.importBackup(document, 'merge-fields');
+    const restored = await target.snapshot();
+    expect(restored.accounts).toEqual([]);
+    expect(restored.projects[0]).toMatchObject({
+      repository: project.repository,
+      scope: { kind: 'pending-account', login: 'alice', platformUserId: '100' },
+      starState: 'unconfirmed',
+      availability: 'unknown',
+      lastCheckedAt: null,
+    });
+  });
+  it('restores unclaimed records without authorizing an account or confirming a Star', async () => {
+    const source = application();
+    const project = await source.addProject(
+      'https://github.com/owner/unclaimed-backup',
+    );
+    if (project.scope.kind !== 'unclaimed')
+      throw new Error('Expected an unclaimed project');
+    await source.saveRecord(
+      project.id,
+      { note: 'Keep locally', explanation: '', tags: [] },
+      0,
+    );
+    const document = await source.exportBackup([
+      { platform: 'github', kind: 'unclaimed', id: project.scope.id },
+    ]);
+    const target = application();
+    await target.importBackup(document, 'merge-fields');
+    const restored = await target.snapshot();
+    expect(restored.accounts).toEqual([]);
+    expect(restored.projects[0]).toMatchObject({
+      repository: { url: project.repository.url, stableId: null },
+      scope: { kind: 'unclaimed', id: project.scope.id },
+      starState: 'unconfirmed',
+      availability: 'unknown',
+      record: { note: 'Keep locally' },
+    });
+  });
+  it('restores cancellation state and historical Star time without treating snapshots as current', async () => {
+    const source = application();
+    const initial = await observed(
+      source,
+      observation({ stableId: '990', starredAt: '2025-01-02T03:04:05Z' }),
+    );
+    await source.saveRecord(
+      initial.id,
+      { note: 'Retain', explanation: '', tags: [] },
+      0,
+    );
+    await observed(
+      source,
+      observation({ stableId: '990', starred: false, starredAt: null }),
+    );
+    const document = await source.exportBackup([
+      { platform: 'github', kind: 'pending-account', login: 'alice' },
+    ]);
+    const target = application();
+    await target.importBackup(document, 'merge-fields');
+    expect((await target.snapshot()).projects[0]).toMatchObject({
+      starState: 'not-starred',
+      starredAt: '2025-01-02T03:04:05Z',
+      availability: 'unknown',
+      lastCheckedAt: null,
+      record: { note: 'Retain' },
+    });
+  });
+  it('matches by URL when the backup has no stable repository ID', async () => {
+    const source = application();
+    const importedProject = await observed(
+      source,
+      observation({ url: 'https://github.com/owner/url-fallback' }),
+    );
+    await source.saveRecord(
+      importedProject.id,
+      { note: 'Imported', explanation: '', tags: [] },
+      0,
+    );
+    const document = await source.exportBackup([
+      { platform: 'github', kind: 'pending-account', login: 'alice' },
+    ]);
+    const target = application();
+    const localProject = await observed(
+      target,
+      observation({
+        url: 'https://github.com/owner/url-fallback',
+        stableId: '902',
+      }),
+    );
+    await target.saveRecord(
+      localProject.id,
+      { note: 'Local', explanation: '', tags: [] },
+      0,
+    );
+
+    expect((await target.previewBackup(document, 'use-import')).counts).toEqual(
+      {
+        added: 0,
+        matched: 1,
+        ambiguous: 0,
+      },
+    );
+    await target.importBackup(document, 'use-import');
+    expect((await target.snapshot()).projects).toMatchObject([
+      { repository: { stableId: '902' }, record: { note: 'Imported' } },
+    ]);
+  });
+
+  it('rolls back every imported project when one transactional write fails', async () => {
+    const source = application();
+    await observed(
+      source,
+      observation({ url: 'https://github.com/owner/one', stableId: '1001' }),
+    );
+    await observed(
+      source,
+      observation({ url: 'https://github.com/owner/two', stableId: '1002' }),
+    );
+    const document = await source.exportBackup([
+      { platform: 'github', kind: 'pending-account', login: 'alice' },
+    ]);
+    const target = application();
+    const randomUUID = vi
+      .spyOn(crypto, 'randomUUID')
+      .mockReturnValue('00000000-0000-4000-8000-000000000000');
+    try {
+      await expect(
+        target.importBackup(document, 'merge-fields'),
+      ).rejects.toThrow('storage');
+    } finally {
+      randomUUID.mockRestore();
+    }
+    expect((await target.snapshot()).projects).toEqual([]);
+  });
+
   it('reopens persisted personal content separately from platform metadata and normalizes only tag formatting', async () => {
     const name = crypto.randomUUID();
     const first = application(name);

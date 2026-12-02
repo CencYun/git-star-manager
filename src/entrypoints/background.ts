@@ -1,3 +1,8 @@
+import {
+  backupMergeStrategySchema,
+  MAX_BACKUP_SCOPES,
+  backupScopeSelectionSchema,
+} from '../application/backup';
 import { z } from 'zod';
 import { createApplication } from '../application/application';
 import { localSearchQuerySchema } from '../application/local-search';
@@ -59,6 +64,23 @@ const projectId = z.string().uuid();
 const accountId = z.string().uuid();
 const platform = z.enum(['github', 'gitee']);
 const messageSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('backup-export'),
+    scopes: z.array(backupScopeSelectionSchema).max(MAX_BACKUP_SCOPES),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('backup-preview'),
+    document: z.unknown(),
+    strategy: backupMergeStrategySchema,
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('backup-import'),
+    document: z.unknown(),
+    strategy: backupMergeStrategySchema,
+  }),
   z.strictObject({ channel: z.literal(CHANNEL), type: z.literal('snapshot') }),
   z.strictObject({
     channel: z.literal(CHANNEL),
@@ -367,6 +389,18 @@ async function handle(
   )
     throw new ApplicationError('forbidden');
   switch (message.type) {
+    case 'backup-export':
+      return application.exportBackup(message.scopes);
+    case 'backup-preview':
+      return application.previewBackup(message.document, message.strategy);
+    case 'backup-import': {
+      const result = await application.importBackup(
+        message.document,
+        message.strategy,
+      );
+      notifyChanges();
+      return result;
+    }
     case 'snapshot':
       return application.snapshot();
     case 'search':

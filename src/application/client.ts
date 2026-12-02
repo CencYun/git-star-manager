@@ -9,9 +9,25 @@ import type {
   RecordFields,
   SyncScheduleInput,
 } from './types';
+import type {
+  BackupDocument,
+  BackupImportResult,
+  BackupMergeStrategy,
+  BackupPreview,
+  BackupScopeSelection,
+} from './types';
 
 /** Shared observable application interface used by every React surface. */
 export interface ApplicationClient {
+  exportBackup(scopes: BackupScopeSelection[]): Promise<BackupDocument>;
+  previewBackup(
+    input: unknown,
+    strategy: BackupMergeStrategy,
+  ): Promise<BackupPreview>;
+  importBackup(
+    input: unknown,
+    strategy: BackupMergeStrategy,
+  ): Promise<BackupImportResult>;
   getSnapshot(): AppSnapshot | null;
   subscribe(listener: () => void): () => void;
   refresh(): Promise<void>;

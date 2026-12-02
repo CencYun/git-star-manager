@@ -1,6 +1,6 @@
 import { test, expect } from './fixtures';
 import { githubFixture } from './github-fixture';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -326,4 +326,81 @@ test('hidden native controls do not trigger extension-attributed deprecated CSS 
     state: 'attached',
   });
   expect(deprecations).toEqual([]);
+});
+
+test('manager exports scoped JSON and restores it only after reviewing and confirming the preview', async ({
+  context,
+  extensionId,
+}) => {
+  const manager = await context.newPage();
+  await manager.goto(`chrome-extension://${extensionId}/manager.html`);
+  await manager.getByLabel(/语言|Language/).selectOption('en');
+  await manager
+    .getByLabel('GitHub or Gitee repository URL')
+    .fill('https://github.com/backup/example');
+  await manager.getByRole('button', { name: 'Add URL', exact: true }).click();
+  await manager
+    .getByRole('textbox', { name: 'Note', exact: true })
+    .fill('Backup me');
+  await manager
+    .getByRole('button', { name: 'Save record', exact: true })
+    .click();
+  await expect(
+    manager.getByText('Saved locally', { exact: true }),
+  ).toBeVisible();
+
+  const downloadPromise = manager.waitForEvent('download');
+  await manager
+    .getByRole('button', { name: 'Export selected scopes', exact: true })
+    .click();
+  const download = await downloadPromise;
+  const downloadPath = await download.path();
+  if (!downloadPath) throw new Error('Backup download did not finish');
+  const exported = JSON.parse(await readFile(downloadPath, 'utf8')) as {
+    format: string;
+    projects: { record: { note: string } }[];
+  };
+  expect(exported.format).toBe('star-manager-backup');
+  expect(exported.projects[0]?.record.note).toBe('Backup me');
+  expect(await readFile(downloadPath, 'utf8')).not.toMatch(
+    /token|credential|conversation|image/i,
+  );
+
+  await manager
+    .getByRole('button', { name: 'Clear personal fields', exact: true })
+    .click();
+  await manager
+    .getByRole('dialog', { name: 'Confirm this action' })
+    .getByRole('button', { name: 'Continue', exact: true })
+    .click();
+  await expect(
+    manager.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('');
+  await manager.getByLabel('Choose backup JSON').setInputFiles({
+    name: 'future.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ ...exported, version: 2 })),
+  });
+  await expect(
+    manager.getByText(
+      'This file is invalid, unsupported, or too large. Local records were not changed.',
+      { exact: true },
+    ),
+  ).toBeVisible();
+  await expect(
+    manager.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('');
+
+  await manager.getByLabel('Choose backup JSON').setInputFiles(downloadPath);
+  await expect(manager.getByText(/matched: 1/i)).toBeVisible();
+  await manager
+    .getByRole('button', { name: 'Confirm import', exact: true })
+    .click();
+  await manager
+    .getByRole('dialog', { name: 'Confirm this action' })
+    .getByRole('button', { name: 'Continue', exact: true })
+    .click();
+  await expect(
+    manager.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toHaveValue('Backup me');
 });

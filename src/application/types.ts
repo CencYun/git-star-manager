@@ -2,9 +2,80 @@ export type Platform = 'github' | 'gitee';
 
 /** Page identities stay provisional until the API confirms a platform account. */
 export type ProjectScope =
-  | { kind: 'pending-account'; login: string }
+  | {
+      kind: 'pending-account';
+      login: string;
+      platformUserId?: string;
+    }
   | { kind: 'unclaimed'; id: string }
   | { kind: 'platform-account'; accountId: string; login: string };
+
+export type BackupScopeSelection =
+  | {
+      platform: Platform;
+      kind: 'pending-account';
+      login: string;
+      platformUserId?: string;
+    }
+  | { platform: Platform; kind: 'unclaimed'; id: string }
+  | { platform: Platform; kind: 'platform-account'; accountId: string };
+
+export type BackupProjectScope =
+  | { kind: 'pending-account'; login: string; platformUserId: string | null }
+  | { kind: 'unclaimed'; id: string }
+  | { kind: 'platform-account'; login: string; platformUserId: string };
+
+export interface BackupProject {
+  scope: BackupProjectScope;
+  repository: Repository;
+  starState: StarProject['starState'];
+  starredAt: string | null;
+  availability: NonNullable<StarProject['availability']>;
+  lastCheckedAt: string | null;
+  record: RecordFields & { updatedAt: string };
+}
+
+export interface BackupDocument {
+  format: 'star-manager-backup';
+  version: 1;
+  exportedAt: string;
+  projects: BackupProject[];
+}
+
+export type BackupMergeStrategy = 'keep-local' | 'use-import' | 'merge-fields';
+
+export interface BackupFieldDiff {
+  field: 'note' | 'explanation' | 'tags';
+  local: string | string[];
+  imported: string | string[];
+  result: string | string[];
+}
+
+export interface BackupPreviewItem {
+  index: number;
+  status: 'new' | 'matched' | 'ambiguous';
+  reason?: 'identity' | 'tags-limit';
+  repository: Pick<Repository, 'platform' | 'url' | 'owner' | 'name'>;
+  local: RecordFields | null;
+  imported: RecordFields;
+  result: RecordFields | null;
+  differences: BackupFieldDiff[];
+}
+
+export interface BackupPreview {
+  format: 'star-manager-backup';
+  version: 1;
+  strategy: BackupMergeStrategy;
+  counts: { added: number; matched: number; ambiguous: number };
+  items: BackupPreviewItem[];
+}
+
+export interface BackupImportResult {
+  added: number;
+  updated: number;
+  unchanged: number;
+  ambiguous: number;
+}
 
 export interface Repository {
   platform: Platform;
@@ -160,6 +231,15 @@ export interface PageContext {
 }
 
 export interface StarManagementApplication {
+  exportBackup(scopes: BackupScopeSelection[]): Promise<BackupDocument>;
+  previewBackup(
+    input: unknown,
+    strategy: BackupMergeStrategy,
+  ): Promise<BackupPreview>;
+  importBackup(
+    input: unknown,
+    strategy: BackupMergeStrategy,
+  ): Promise<BackupImportResult>;
   snapshot(): Promise<AppSnapshot>;
   search(query: LocalSearchQuery): Promise<LocalSearchResult>;
   preferences(): Promise<Preferences>;

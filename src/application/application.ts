@@ -1,8 +1,24 @@
+import {
+  parseBackup,
+  MAX_BACKUP_BYTES,
+  MAX_BACKUP_PROJECTS,
+  validateBackupScopes,
+  validateBackupStrategy,
+  validateUniqueBackupScopes,
+} from './backup';
 import { localSearchQuerySchema, searchSnapshot } from './local-search';
 import type {
   AccountSyncError,
   AccountSyncState,
   AppSnapshot,
+  BackupDocument,
+  BackupImportResult,
+  BackupMergeStrategy,
+  BackupPreview,
+  BackupPreviewItem,
+  BackupProject,
+  BackupProjectScope,
+  BackupScopeSelection,
   PageObservation,
   Platform,
   PlatformAccount,
@@ -195,15 +211,335 @@ function openDatabase(name: string): Promise<IDBDatabase> {
   });
 }
 
+function normalizedLogin(platform: Platform, login: string) {
+  return platform === 'github' ? login.toLowerCase() : login;
+}
+
 function scopeIdentity(scope: ProjectScope) {
   switch (scope.kind) {
     case 'pending-account':
-      return 'pending:' + scope.login;
+      return scope.platformUserId
+        ? 'user:' + scope.platformUserId
+        : 'pending:' + scope.login;
     case 'unclaimed':
       return 'unclaimed:' + scope.id;
     case 'platform-account':
       return 'account:' + scope.accountId;
   }
+}
+
+function backupScopeIdentity(
+  platform: Platform,
+  scope: ProjectScope | BackupProjectScope | BackupScopeSelection,
+  accounts: Map<string, PlatformAccount>,
+) {
+  if (scope.kind === 'pending-account')
+    return scope.platformUserId
+      ? `${platform}:user:${scope.platformUserId}`
+      : `${platform}:pending:${normalizedLogin(platform, scope.login)}`;
+  if (scope.kind === 'unclaimed') return `${platform}:unclaimed:${scope.id}`;
+  if ('accountId' in scope) {
+    const account = accounts.get(scope.accountId);
+    if (!account || account.platform !== platform)
+      throw new ApplicationError('invalid');
+    return `${platform}:user:${account.platformUserId}`;
+  }
+  if (scope.kind === 'platform-account')
+    return `${platform}:user:${scope.platformUserId}`;
+  throw new ApplicationError('invalid');
+}
+
+function portableBackupScope(
+  project: StarProject,
+  accounts: Map<string, PlatformAccount>,
+): BackupProjectScope {
+  if (project.scope.kind === 'unclaimed')
+    return { kind: 'unclaimed', id: project.scope.id };
+  if (project.scope.kind === 'pending-account')
+    return {
+      kind: 'pending-account',
+      login: project.scope.login,
+      platformUserId: project.scope.platformUserId ?? null,
+    };
+  const account = accounts.get(project.scope.accountId);
+  if (!account || account.platform !== project.repository.platform)
+    throw new ApplicationError('invalid');
+  return {
+    kind: 'platform-account',
+    login: account.login,
+    platformUserId: account.platformUserId,
+  };
+}
+
+function importedProjectScope(scope: BackupProjectScope): ProjectScope {
+  if (scope.kind === 'unclaimed') return { ...scope };
+  return {
+    kind: 'pending-account',
+    login: scope.login,
+    ...(scope.platformUserId ? { platformUserId: scope.platformUserId } : {}),
+  };
+}
+
+function backupUrls(project: BackupProject | StarProject) {
+  return new Set([
+    project.repository.url,
+    ...(project.repository.previousUrls ?? []),
+  ]);
+}
+
+function validateBackupReferences(document: BackupDocument) {
+  const accounts = new Map<string, PlatformAccount>();
+  const stableIdsByScope = new Map<string, Set<string>>();
+  const urlsByScope = new Map<
+    string,
+    Map<string, { stableIds: Set<string>; hasUnknownId: boolean }>
+  >();
+  for (const project of document.projects) {
+    const scope = backupScopeIdentity(
+      project.repository.platform,
+      project.scope,
+      accounts,
+    );
+    const stableId = project.repository.stableId;
+    if (stableId !== null) {
+      const identities = stableIdsByScope.get(scope) ?? new Set<string>();
+      if (identities.has(stableId)) throw new ApplicationError('invalid');
+      identities.add(stableId);
+      stableIdsByScope.set(scope, identities);
+    }
+    const urls =
+      urlsByScope.get(scope) ??
+      new Map<string, { stableIds: Set<string>; hasUnknownId: boolean }>();
+    for (const url of backupUrls(project)) {
+      const identity = urls.get(url) ?? {
+        stableIds: new Set<string>(),
+        hasUnknownId: false,
+      };
+      if (
+        (stableId === null &&
+          (identity.hasUnknownId || identity.stableIds.size > 0)) ||
+        (stableId !== null &&
+          (identity.hasUnknownId || identity.stableIds.has(stableId)))
+      )
+        throw new ApplicationError('invalid');
+      if (stableId === null) identity.hasUnknownId = true;
+      else identity.stableIds.add(stableId);
+      urls.set(url, identity);
+    }
+    urlsByScope.set(scope, urls);
+  }
+}
+
+function findBackupMatch(
+  imported: BackupProject,
+  candidates:
+    | {
+        byStableId: Map<string, StarProject[]>;
+        byUrl: Map<string, StarProject[]>;
+      }
+    | undefined,
+) {
+  const stableMatches =
+    imported.repository.stableId === null
+      ? []
+      : (candidates?.byStableId.get(imported.repository.stableId) ?? []);
+  const urlMatches = new Set<StarProject>();
+  for (const url of backupUrls(imported))
+    for (const project of candidates?.byUrl.get(url) ?? [])
+      urlMatches.add(project);
+  if (
+    imported.repository.stableId !== null &&
+    [...urlMatches].some(
+      (project) =>
+        project.repository.stableId !== null &&
+        project.repository.stableId !== imported.repository.stableId,
+    )
+  )
+    return { project: null, ambiguous: true };
+  const compatibleUrls = [...urlMatches].filter(
+    (project) =>
+      imported.repository.stableId === null ||
+      project.repository.stableId === null ||
+      imported.repository.stableId === project.repository.stableId,
+  );
+  if (stableMatches.length > 1) return { project: null, ambiguous: true };
+  const stableMatch = stableMatches[0];
+  if (stableMatch) {
+    return compatibleUrls.some((project) => project.id !== stableMatch.id)
+      ? { project: null, ambiguous: true }
+      : { project: stableMatch, ambiguous: false };
+  }
+  if (compatibleUrls.length > 1) return { project: null, ambiguous: true };
+  return { project: compatibleUrls[0] ?? null, ambiguous: false };
+}
+
+function mergeBackupRecord(
+  local: RecordFields,
+  imported: RecordFields,
+  strategy: BackupMergeStrategy,
+): RecordFields {
+  if (strategy === 'keep-local') return local;
+  if (strategy === 'use-import') return imported;
+  return {
+    note: local.note || imported.note,
+    explanation: local.explanation || imported.explanation,
+    tags: [...new Set([...local.tags, ...imported.tags])],
+  };
+}
+
+function sameRecordFields(left: RecordFields, right: RecordFields) {
+  return (
+    left.note === right.note &&
+    left.explanation === right.explanation &&
+    left.tags.length === right.tags.length &&
+    left.tags.every((tag, index) => tag === right.tags[index])
+  );
+}
+
+function backupPlan(
+  document: BackupDocument,
+  projects: StarProject[],
+  accountList: PlatformAccount[],
+  strategy: BackupMergeStrategy,
+) {
+  const accounts = new Map(accountList.map((account) => [account.id, account]));
+  const projectsByScope = new Map<
+    string,
+    {
+      byStableId: Map<string, StarProject[]>;
+      byUrl: Map<string, StarProject[]>;
+    }
+  >();
+  for (const project of projects) {
+    const scope = backupScopeIdentity(
+      project.repository.platform,
+      project.scope,
+      accounts,
+    );
+    const group = projectsByScope.get(scope) ?? {
+      byStableId: new Map<string, StarProject[]>(),
+      byUrl: new Map<string, StarProject[]>(),
+    };
+    const stableId = project.repository.stableId;
+    if (stableId !== null) {
+      const matches = group.byStableId.get(stableId) ?? [];
+      matches.push(project);
+      group.byStableId.set(stableId, matches);
+    }
+    for (const url of backupUrls(project)) {
+      const matches = group.byUrl.get(url) ?? [];
+      matches.push(project);
+      group.byUrl.set(url, matches);
+    }
+    projectsByScope.set(scope, group);
+  }
+  const operations: {
+    index: number;
+    projectId?: string;
+    result: RecordFields | null;
+  }[] = [];
+  const items: BackupPreviewItem[] = document.projects.map(
+    (imported, index) => {
+      const scope = backupScopeIdentity(
+        imported.repository.platform,
+        imported.scope,
+        accounts,
+      );
+      const match = findBackupMatch(imported, projectsByScope.get(scope));
+      const importedFields: RecordFields = {
+        note: imported.record.note,
+        explanation: imported.record.explanation,
+        tags: imported.record.tags,
+      };
+      if (match.ambiguous) {
+        operations.push({ index, result: null });
+        return {
+          index,
+          status: 'ambiguous',
+          reason: 'identity',
+          repository: imported.repository,
+          local: null,
+          imported: importedFields,
+          result: null,
+          differences: [],
+        };
+      }
+      if (!match.project) {
+        operations.push({ index, result: importedFields });
+        return {
+          index,
+          status: 'new',
+          repository: imported.repository,
+          local: null,
+          imported: importedFields,
+          result: importedFields,
+          differences: (['note', 'explanation', 'tags'] as const).map(
+            (field) => ({
+              field,
+              local: field === 'tags' ? [] : '',
+              imported: importedFields[field],
+              result: importedFields[field],
+            }),
+          ),
+        };
+      }
+      const local: RecordFields = {
+        note: match.project.record.note,
+        explanation: match.project.record.explanation,
+        tags: match.project.record.tags,
+      };
+      const result = mergeBackupRecord(local, importedFields, strategy);
+      if (result.tags.length > 50) {
+        operations.push({ index, projectId: match.project.id, result: null });
+        return {
+          index,
+          status: 'ambiguous',
+          reason: 'tags-limit',
+          repository: imported.repository,
+          local,
+          imported: importedFields,
+          result: null,
+          differences: [],
+        };
+      }
+      operations.push({ index, projectId: match.project.id, result });
+      const differences: BackupPreviewItem['differences'] = [];
+      for (const field of ['note', 'explanation', 'tags'] as const) {
+        if (
+          JSON.stringify(local[field]) !== JSON.stringify(importedFields[field])
+        )
+          differences.push({
+            field,
+            local: local[field],
+            imported: importedFields[field],
+            result: result[field],
+          });
+      }
+      return {
+        index,
+        status: 'matched',
+        repository: imported.repository,
+        local,
+        imported: importedFields,
+        result,
+        differences,
+      };
+    },
+  );
+  return {
+    operations,
+    preview: {
+      format: document.format,
+      version: document.version,
+      strategy,
+      counts: {
+        added: items.filter((item) => item.status === 'new').length,
+        matched: items.filter((item) => item.status === 'matched').length,
+        ambiguous: items.filter((item) => item.status === 'ambiguous').length,
+      },
+      items,
+    } satisfies BackupPreview,
+  };
 }
 
 function validateIdentifier(value: string) {
@@ -234,6 +570,24 @@ function projectView(
       updatedAt: repository.updatedAt ?? null,
     },
     record: personal,
+  };
+}
+
+async function loadBackupSnapshot(tx: IDBTransaction) {
+  const [storedProjects, repositories, records, accountList] =
+    await Promise.all([
+      result<StoredProject[]>(tx.objectStore('projects').getAll()),
+      result<StoredRepository[]>(tx.objectStore('repositories').getAll()),
+      result<StoredRecord[]>(tx.objectStore('records').getAll()),
+      result<PlatformAccount[]>(tx.objectStore('accounts').getAll()),
+    ]);
+  const repositoryById = new Map(repositories.map((item) => [item.id, item]));
+  const recordById = new Map(records.map((item) => [item.id, item]));
+  return {
+    projects: storedProjects.map((item) =>
+      projectView(item, repositoryById.get(item.id), recordById.get(item.id)),
+    ),
+    accountList,
   };
 }
 
@@ -1535,6 +1889,212 @@ export function createApplication(
   }
 
   return {
+    async exportBackup(input) {
+      const scopes = validateBackupScopes(input);
+      validateUniqueBackupScopes(scopes);
+      return transaction(
+        [...projectStores, 'accounts'],
+        'readonly',
+        async (tx) => {
+          const [storedProjects, repositories, records, accountList] =
+            await Promise.all([
+              result<StoredProject[]>(tx.objectStore('projects').getAll()),
+              result<StoredRepository[]>(
+                tx.objectStore('repositories').getAll(),
+              ),
+              result<StoredRecord[]>(tx.objectStore('records').getAll()),
+              result<PlatformAccount[]>(tx.objectStore('accounts').getAll()),
+            ]);
+          const accounts = new Map(
+            accountList.map((account) => [account.id, account]),
+          );
+          const repositoryById = new Map(
+            repositories.map((item) => [item.id, item]),
+          );
+          const recordById = new Map(records.map((item) => [item.id, item]));
+          const selected = new Set(
+            scopes.map((scope) => {
+              if (scope.kind === 'platform-account') {
+                const account = accounts.get(scope.accountId);
+                if (!account || account.platform !== scope.platform)
+                  throw new ApplicationError('invalid');
+              }
+              return backupScopeIdentity(scope.platform, scope, accounts);
+            }),
+          );
+          const projects = storedProjects.flatMap((stored) => {
+            const repository = repositoryById.get(stored.id);
+            const record = recordById.get(stored.id);
+            if (!repository || !record) throw new ApplicationError('invalid');
+            const view = projectView(stored, repository, record);
+            if (
+              !selected.has(
+                backupScopeIdentity(
+                  view.repository.platform,
+                  view.scope,
+                  accounts,
+                ),
+              )
+            )
+              return [];
+            return [
+              {
+                scope: portableBackupScope(view, accounts),
+                repository: {
+                  platform: view.repository.platform,
+                  url: view.repository.url,
+                  owner: view.repository.owner,
+                  name: view.repository.name,
+                  stableId: view.repository.stableId,
+                  platformDescription: view.repository.platformDescription,
+                  topics: view.repository.topics
+                    ? [...view.repository.topics]
+                    : null,
+                  updatedAt: view.repository.updatedAt,
+                  ...(view.repository.previousUrls
+                    ? { previousUrls: [...view.repository.previousUrls] }
+                    : {}),
+                },
+                starState: view.starState,
+                starredAt: view.starredAt,
+                availability: view.availability ?? 'unknown',
+                lastCheckedAt: view.lastCheckedAt ?? null,
+                record: {
+                  note: view.record.note,
+                  explanation: view.record.explanation,
+                  tags: [...view.record.tags],
+                  updatedAt: view.record.updatedAt,
+                },
+              },
+            ];
+          });
+          if (projects.length > MAX_BACKUP_PROJECTS)
+            throw new ApplicationError('invalid');
+          const document = {
+            format: 'star-manager-backup',
+            version: 1,
+            exportedAt: nowIso(),
+            projects,
+          } as const;
+          if (
+            new TextEncoder().encode(JSON.stringify(document)).byteLength >
+            MAX_BACKUP_BYTES
+          )
+            throw new ApplicationError('invalid');
+          return document;
+        },
+      );
+    },
+    async previewBackup(input, strategy) {
+      const document = parseBackup(input);
+      const mergeStrategy = validateBackupStrategy(strategy);
+      validateBackupReferences(document);
+      return transaction(
+        [...projectStores, 'accounts'],
+        'readonly',
+        async (tx) => {
+          const { projects, accountList } = await loadBackupSnapshot(tx);
+          return backupPlan(document, projects, accountList, mergeStrategy)
+            .preview;
+        },
+      );
+    },
+    async importBackup(input, strategy) {
+      const document = parseBackup(input);
+      const mergeStrategy = validateBackupStrategy(strategy);
+      validateBackupReferences(document);
+      return transaction(
+        [...projectStores, 'accounts'],
+        'readwrite',
+        async (tx) => {
+          const { projects, accountList } = await loadBackupSnapshot(tx);
+          const plan = backupPlan(
+            document,
+            projects,
+            accountList,
+            mergeStrategy,
+          );
+          const projectById = new Map(
+            projects.map((project) => [project.id, project]),
+          );
+          let added = 0;
+          let updated = 0;
+          let unchanged = 0;
+          for (const operation of plan.operations) {
+            const imported = document.projects[operation.index];
+            if (!imported || !operation.result) continue;
+            if (operation.projectId) {
+              const local = projectById.get(operation.projectId);
+              if (!local) throw new ApplicationError('conflict');
+              if (!sameRecordFields(operation.result, local.record)) {
+                await result(
+                  tx.objectStore('records').put({
+                    id: local.id,
+                    ...operation.result,
+                    revision: local.record.revision + 1,
+                    updatedAt: nowIso(),
+                  } satisfies StoredRecord),
+                );
+                updated++;
+              } else unchanged++;
+              continue;
+            }
+            const scope = importedProjectScope(imported.scope);
+            const scopeKey = scopeIdentity(scope);
+            const stableId = imported.repository.stableId;
+            if (stableId !== null) {
+              const existing = await result<StoredRepository | undefined>(
+                tx
+                  .objectStore('repositories')
+                  .index('scope-stable-id')
+                  .get([imported.repository.platform, scopeKey, stableId]),
+              );
+              if (existing) throw new ApplicationError('conflict');
+            }
+            const id = crypto.randomUUID();
+            const repository: StoredRepository = {
+              ...imported.repository,
+              id,
+              scopeKey,
+              topics: imported.repository.topics
+                ? [...imported.repository.topics]
+                : null,
+              ...(imported.repository.previousUrls
+                ? { previousUrls: [...imported.repository.previousUrls] }
+                : {}),
+            };
+            const project: StoredProject = {
+              id,
+              scope,
+              starState:
+                imported.starState === 'not-starred'
+                  ? 'not-starred'
+                  : 'unconfirmed',
+              starredAt: imported.starredAt,
+              availability: 'unknown',
+              lastCheckedAt: null,
+            };
+            await result(tx.objectStore('projects').add(project));
+            await result(tx.objectStore('repositories').add(repository));
+            await result(
+              tx.objectStore('records').add({
+                id,
+                ...operation.result,
+                revision: 0,
+                updatedAt: imported.record.updatedAt,
+              } satisfies StoredRecord),
+            );
+            added++;
+          }
+          return {
+            added,
+            updated,
+            unchanged,
+            ambiguous: plan.preview.counts.ambiguous,
+          } satisfies BackupImportResult;
+        },
+      );
+    },
     async snapshot(): Promise<AppSnapshot> {
       return transaction(
         [...projectStores, 'settings', 'accounts', 'syncs'],

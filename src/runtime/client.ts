@@ -1,5 +1,12 @@
 import type { ApplicationClient } from '../application/client';
 import type {
+  BackupDocument,
+  BackupImportResult,
+  BackupMergeStrategy,
+  BackupPreview,
+  BackupScopeSelection,
+} from '../application/types';
+import type {
   AppSnapshot,
   PageContext,
   Platform,
@@ -43,6 +50,29 @@ export const applicationClient: ApplicationClient = {
     return () => listeners.delete(listener);
   },
   refresh,
+  async exportBackup(scopes: BackupScopeSelection[]): Promise<BackupDocument> {
+    return extension
+      ? request({ type: 'backup-export', scopes })
+      : (await local()).exportBackup(scopes);
+  },
+  async previewBackup(
+    input: unknown,
+    strategy: BackupMergeStrategy,
+  ): Promise<BackupPreview> {
+    return extension
+      ? request({ type: 'backup-preview', document: input, strategy })
+      : (await local()).previewBackup(input, strategy);
+  },
+  async importBackup(
+    input: unknown,
+    strategy: BackupMergeStrategy,
+  ): Promise<BackupImportResult> {
+    const result = extension
+      ? await request({ type: 'backup-import', document: input, strategy })
+      : await (await local()).importBackup(input, strategy);
+    await refresh();
+    return result;
+  },
   async search(query) {
     return extension
       ? request({ type: 'search', query })
