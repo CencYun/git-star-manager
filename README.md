@@ -24,7 +24,7 @@
 
 页面登录名只形成待 API 确认的隔离区域，**不是已连接的平台账号**。GitHub 与 Gitee 即使登录名或稳定仓库 ID 相同也相互隔离；Gitee 不需要 GitHub 账号。登录名不明时按当前浏览器标签页会话隔离，不从列表所属用户、Owner 或相似用户名推断归属；浏览器重启后不自动认领旧记录。旧记录仍保留在独立页。
 
-保存成功后即可离线编辑；取消 Star、关闭弹窗、重启后台及浏览器不会删除已保存的内容。未保存的工具栏草稿不会持久化；浏览器原生关闭弹窗无法拦截，关闭前请点击保存。独立管理页可导出版本化 JSON，并在导入前预览字段合并；卸载扩展、删除扩展数据或丢失浏览器配置文件且没有备份时会丢失本地数据。目前尚不提供 AI。
+保存成功后即可离线编辑；取消 Star、关闭弹窗、重启后台及浏览器不会删除已保存的内容。未保存的工具栏草稿不会持久化；浏览器原生关闭弹窗无法拦截，关闭前请点击保存。独立管理页可导出版本化 JSON，并在导入前预览字段合并；卸载扩展、删除扩展数据或丢失浏览器配置文件且没有备份时会丢失本地数据。
 
 ### Local Search Interface
 
@@ -42,13 +42,15 @@
 
 扩展直接向所选模型发送文字并在当前浏览器保存历史。所选服务可能按其数据政策保留收到的内容。可以取消请求或清理单轮、会话与全部本地历史。
 
+在「对话操作」里选择「搜索本地 Star」，用支持工具调用的模型生成查询条件。扩展在所选账号范围内检索，显示所有命中及同步完整度。可以选中一个结果继续询问，或生成备注、说明和标签建议。界面会显示发送给模型的项目字段，个人记录变更须经预览和确认。聊天也可启动指定账号的同步或打开已验证的仓库。
+
 ## 验证
 
 - `npm run check`：TypeScript、ESLint、Prettier 检查。
 - `npm test -- tests/application.test.ts`：应用接口契约（真实 IndexedDB 语义的内存实现，重开数据库、隔离、身份补齐和并发编辑）。
 - `npm test -- tests/page-bridge.test.ts`：GitHub/Gitee 仓库及 Star 列表 DOM Adapter 的识别与安全降级。
 - `npm test -- tests/local-search.test.ts tests/background.test.ts`：结构化本地检索、全部字段/筛选/排序、部分同步、提交后更新与消息权限。
-- `npm test -- tests/ai-chat.test.ts`：对话与配置契约、三种协议 fixture、流式终止、取消与历史删除。
+- `npm test -- tests/ai-chat.test.ts tests/ai-actions.test.ts` 验证对话配置、三种协议、工具权限、本地检索和建议确认。
 - `npx playwright install chromium` 后，`npm run build && npm run test:smoke`：加载真实构建扩展，验证网页入口、动态列表、双平台隔离、权限开关、表单保存、重开、后台重启和识别失败。受控平台 DOM fixture 属于浏览器 Adapter seam，不等同于真实登录账号的 Star 验收。
 
 真实平台人工验收步骤见 [浏览器验收](docs/browser-acceptance.md)。本项目不需要云端密钥或自建后端。

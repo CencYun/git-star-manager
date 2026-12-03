@@ -1,4 +1,13 @@
 import { z } from 'zod';
+import {
+  aiActionInputSchema,
+  aiSuggestionInputSchema,
+  type AiSuggestion,
+  type AiTargets,
+  type AiActionResult,
+  type AiToolDefinition,
+  type AiToolCall,
+} from './ai-tools';
 import { ApplicationError, validated } from './validation';
 
 export const aiId = z.uuid();
@@ -39,10 +48,12 @@ export const aiSendInputSchema = z.strictObject({
   profileId: aiId,
   profileRevision: aiRevision,
   message: z.string().trim().min(1).max(maxAiMessageLength),
+  action: aiActionInputSchema.optional(),
 });
 
 export type AiProfileInput = z.input<typeof aiProfileInputSchema>;
 export type AiSendInput = z.input<typeof aiSendInputSchema>;
+export type AiSuggestionInput = z.input<typeof aiSuggestionInputSchema>;
 export type AiProtocol = (typeof aiProtocols)[number];
 export type AiTarget = Pick<
   AiProfileInput,
@@ -58,7 +69,8 @@ export type AiTextProvider = (
   messages: AiTextMessage[],
   signal: AbortSignal,
   emit: (text: string, mode?: 'replace') => Promise<void>,
-) => Promise<void>;
+  tool?: AiToolDefinition,
+) => Promise<AiToolCall | void>;
 
 export interface AiProfile extends AiTarget {
   id: string;
@@ -77,6 +89,7 @@ export type AiTurn = (AiOutcome | { status: 'running' }) & {
   target: AiTarget;
   user: string;
   assistant: string;
+  action?: AiActionResult;
 };
 
 export interface AiConversation {
@@ -95,7 +108,10 @@ export interface AiChat {
   deleteProfile(id: string, revision: number): Promise<void>;
   conversations(): Promise<AiConversationSummary[]>;
   conversation(id: string): Promise<AiConversation | null>;
+  targets(): Promise<AiTargets>;
+  verifiedLink(projectId: string): Promise<string>;
   send(input: AiSendInput): Promise<AiOutcome>;
+  resolveSuggestion(input: AiSuggestionInput): Promise<AiSuggestion>;
   cancel(conversationId: string, turnId: string): Promise<void>;
   deleteTurn(conversationId: string, turnId: string): Promise<void>;
   deleteConversation(id: string): Promise<void>;

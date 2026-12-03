@@ -607,12 +607,25 @@ async function handle(
     new URL(sender.url).pathname === '/ai.html';
   if (isAiMessage(raw)) {
     if (!aiPage) throw new ApplicationError('forbidden');
-    return handleAiMessage(raw, application.aiChat);
+    const value = await handleAiMessage(raw, application.aiChat);
+    if (
+      value &&
+      typeof value === 'object' &&
+      'kind' in value &&
+      value.kind === 'suggest' &&
+      value.status === 'applied'
+    )
+      notifyChanges();
+    return value;
   }
   const parsed = messageSchema.safeParse(raw);
   if (!parsed.success) throw new ApplicationError('invalid');
   const message = parsed.data;
-  if (aiPage && message.type !== 'page-preferences')
+  if (
+    aiPage &&
+    message.type !== 'page-preferences' &&
+    message.type !== 'sync-account'
+  )
     throw new ApplicationError('forbidden');
   const trusted = aiPage || extensionPage(sender);
   const platform = pagePlatform(sender);
@@ -821,7 +834,10 @@ async function handle(
         throw new ApplicationError('forbidden');
       await application.syncAccount(message.accountId);
       notifyChanges();
-      return null;
+      return aiPage
+        ? ((await application.snapshot()).syncs[message.accountId]?.status ??
+            null)
+        : null;
     }
     case 'disconnect-account':
       await application.disconnectAccount(message.accountId);

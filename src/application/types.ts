@@ -278,9 +278,11 @@ export type LocalSearchField =
 
 export interface LocalSearchQuery {
   text?: string;
+  keywordExpansions?: string[];
   fields?: LocalSearchField[];
   platform?: Platform;
   accountId?: string;
+  accountIds?: string[];
   starState?: 'active' | 'cancelled' | 'unconfirmed' | 'all';
   tags?: string[];
   hasNote?: boolean;

@@ -23,6 +23,14 @@ export function createAiChatClient(
 
   return {
     grantAccess,
+    targets: () => call({ type: 'ai-targets' }),
+    verifiedLink: (projectId) => call({ type: 'ai-verified-link', projectId }),
+    async openProject(projectId) {
+      const url = await call({ type: 'ai-verified-link', projectId });
+      await chrome.tabs.create({ url });
+    },
+    resolveSuggestion: (input) =>
+      call({ type: 'ai-resolve-suggestion', input }),
     profiles: () => call({ type: 'ai-profiles' }),
     async saveProfile(input) {
       const { profile } = validateAiProfile(input);

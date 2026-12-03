@@ -30,6 +30,8 @@ export class ApplicationError extends Error {
       | 'ai-redirect'
       | 'ai-stream-truncated'
       | 'ai-capability'
+      | 'ai-tool-required'
+      | 'ai-tool-invalid'
       | 'ai-timeout'
       | 'ai-incomplete'
       | 'ai-provider'

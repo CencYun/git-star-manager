@@ -27,7 +27,10 @@ import type { AiChat } from './ai-chat-types';
 
 /** Shared observable application interface used by every React surface. */
 export interface ApplicationClient {
-  aiChat: AiChat & { grantAccess(endpoint: string): Promise<void> };
+  aiChat: AiChat & {
+    grantAccess(endpoint: string): Promise<void>;
+    openProject(id: string): Promise<void>;
+  };
   getPreferences(): Preferences | null;
   exportBackup(scopes: BackupScopeSelection[]): Promise<BackupDocument>;
   previewBackup(
@@ -91,7 +94,9 @@ export interface ApplicationClient {
   syncOnOpen(): Promise<void>;
   setPageEnhancement(platform: Platform, enabled: boolean): Promise<boolean>;
   connectAccount(platform: Platform, token: string): Promise<PlatformAccount>;
-  syncAccount(accountId: string): Promise<void>;
+  syncAccount(
+    accountId: string,
+  ): Promise<AppSnapshot['syncs'][string]['status'] | null>;
   disconnectAccount(accountId: string): Promise<void>;
   deleteAccountData(accountId: string): Promise<void>;
   claimProject(

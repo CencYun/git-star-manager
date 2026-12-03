@@ -14,7 +14,30 @@ import {
   type AiTextProvider,
   type AiTurn,
 } from './ai-chat-types';
+import {
+  aiSuggestionInputSchema,
+  applyChanges,
+  previewRecord,
+  projectContext,
+  projectRef,
+  recordSuggestionSchema,
+  searchTool,
+  suggestionTool,
+  toolInput,
+  noToolArgumentsSchema,
+  openTool,
+  syncTool,
+  type AiActionResult,
+  type AiSuggestion,
+  type AiTargets,
+} from './ai-tools';
+import type {
+  RecordFields,
+  StarManagementApplication,
+  StarProject,
+} from './types';
 import { result } from './idb-request';
+import { localSearchConditionsSchema } from './local-search';
 import { ApplicationError, validated } from './validation';
 
 export const aiStores = [
@@ -61,7 +84,23 @@ type Transaction = <T>(
   stores: string[],
   mode: IDBTransactionMode,
   work: (tx: IDBTransaction) => Promise<T>,
+  trackGist?: (value: T) => boolean,
 ) => Promise<T>;
+
+interface AiProjectAccess {
+  snapshot: StarManagementApplication['snapshot'];
+  search: StarManagementApplication['search'];
+  projectStores: string[];
+  loadProject(
+    tx: IDBTransaction,
+    id: string,
+  ): Promise<{ project: StarProject; contextRevision: string | null }>;
+  writeRecord(
+    tx: IDBTransaction,
+    project: StarProject,
+    fields: RecordFields,
+  ): Promise<void>;
+}
 
 function targetOf({
   name,
@@ -101,7 +140,7 @@ function contextFor(
       turn.profileRevision !== profile.revision
     )
       break;
-    if (turn.status !== 'succeeded') continue;
+    if (turn.status !== 'succeeded' || turn.action) continue;
     length += turn.user.length + turn.assistant.length;
     if (length > maxContext) break;
     messages.unshift(
@@ -137,6 +176,24 @@ function withoutCredentials(
   return clean.slice(0, clean.length - withheld);
 }
 
+function savedSecrets(credentials: StoredCredential[], tokens: string[]) {
+  return [
+    ...new Set(
+      [...credentials.map(({ key }) => key), ...tokens].filter(Boolean),
+    ),
+  ].sort((a, b) => b.length - a.length);
+}
+
+function assertNoCredentials(value: unknown, secrets: string[]): void {
+  if (typeof value === 'string') {
+    if (secrets.some((secret) => value.includes(secret)))
+      throw new ApplicationError('ai-secret');
+  } else if (value !== null && typeof value === 'object') {
+    for (const field of Object.values(value))
+      assertNoCredentials(field, secrets);
+  }
+}
+
 function failure(error: unknown): AiOutcome {
   return {
     status: 'failed',
@@ -147,6 +204,7 @@ function failure(error: unknown): AiOutcome {
 export function createAiChat(
   transaction: Transaction,
   nowIso: () => string,
+  projects: AiProjectAccess,
   dependencies?: AiDependencies,
 ): AiChat & { stop(): Promise<void> } {
   const active = new Map<string, ActiveTurn>();
@@ -231,6 +289,20 @@ export function createAiChat(
       if (input.conversationId === null && value?.turns.length)
         throw new ApplicationError('conflict');
       const turns = value?.turns ?? [];
+      const request = input.action;
+      let searchKeywords;
+      if (request?.kind === 'view' && request.searchTurnId) {
+        const search = turns.find(
+          ({ id }) => id === request.searchTurnId,
+        )?.action;
+        if (
+          search?.kind !== 'search' ||
+          !search.result.projectIds.includes(request.projectId)
+        )
+          throw new ApplicationError('not-found');
+        const { text, keywordExpansions } = search.result.query;
+        searchKeywords = { text, keywordExpansions };
+      }
       // Reserve the turn without durably recording a prompt that may never reach the provider.
       await result(
         store.put({
@@ -243,7 +315,8 @@ export function createAiChat(
       return {
         profile,
         credentials,
-        messages: contextFor(turns, profile, input.message),
+        searchKeywords,
+        messages: contextFor(input.action ? [] : turns, profile, input.message),
       };
     });
   }
@@ -254,8 +327,15 @@ export function createAiChat(
       const value = await result<StoredConversation | undefined>(store.get(id));
       if (value?.runningTurnId !== turn.id) return false;
       if (value.turns.at(-1)?.id === turn.id) value.turns.pop();
-      if (turn.status === 'running' || keepEmpty || turn.assistant.trim()) {
-        value.turns.push(turn.assistant.trim() ? turn : { ...turn, user: '' });
+      if (
+        turn.status === 'running' ||
+        keepEmpty ||
+        turn.assistant.trim() ||
+        turn.action
+      ) {
+        value.turns.push(
+          turn.assistant.trim() || turn.action ? turn : { ...turn, user: '' },
+        );
         value.updatedAt = nowIso();
       }
       if (turn.status !== 'running') value.runningTurnId = null;
@@ -265,12 +345,42 @@ export function createAiChat(
     });
   }
 
+  async function targets(): Promise<AiTargets> {
+    const snapshot = await projects.snapshot();
+    return {
+      projects: snapshot.projects.map(projectRef),
+      accounts: snapshot.accounts.map(
+        ({ id, platform, login, connected, starSyncAvailable }) => ({
+          id,
+          platform,
+          login,
+          connected,
+          starSyncAvailable,
+        }),
+      ),
+    };
+  }
+
+  async function selectedProject(tx: IDBTransaction, id: string) {
+    try {
+      return await projects.loadProject(tx, id);
+    } catch (error) {
+      if (error instanceof ApplicationError && error.code === 'invalid')
+        throw new ApplicationError('not-found');
+      throw error;
+    }
+  }
+
   async function run(input: AiSendInput, id: string, signal: AbortSignal) {
     const provider = requireProvider();
-    const { profile, credentials, messages } = await reserve(input, id);
+    const { profile, credentials, messages, searchKeywords } = await reserve(
+      input,
+      id,
+    );
     const target = targetOf(profile);
     let output = '';
     let assistant = '';
+    let action: AiActionResult | undefined;
     let outcome: AiOutcome;
     let secrets: string[] = [];
     let dispatched = false;
@@ -287,17 +397,36 @@ export function createAiChat(
       if (profile.credentialRef && !key)
         throw new ApplicationError('unauthorized');
       const tokens = (await provider.otherSavedTokens?.()) ?? [];
-      secrets = [
-        ...new Set(
-          [...credentials.map(({ key }) => key), ...tokens].filter(Boolean),
-        ),
-      ].sort((a, b) => b.length - a.length);
+      secrets = savedSecrets(credentials, tokens);
+      const requested = input.action;
+      const selection =
+        requested && 'projectId' in requested
+          ? await transaction(projects.projectStores, 'readonly', (tx) =>
+              selectedProject(tx, requested.projectId),
+            )
+          : undefined;
+      const project = selection?.project;
       if (
-        messages.some(({ content }) =>
-          secrets.some((secret) => content.includes(secret)),
-        )
+        requested?.kind === 'open' &&
+        project &&
+        !projectRef(project).verified
       )
-        throw new ApplicationError('ai-secret');
+        throw new ApplicationError('unconfirmed');
+      assertNoCredentials(messages, secrets);
+      if (
+        project &&
+        (requested?.kind === 'view' || requested?.kind === 'suggest')
+      ) {
+        const context = {
+          selectedProjectData: projectContext(project),
+          searchKeywords,
+        };
+        assertNoCredentials(context, secrets);
+        messages.splice(0, messages.length, {
+          role: 'user',
+          content: `${input.message}\n\n${JSON.stringify(context)}`,
+        });
+      }
       if (!(await provider.canAccess(aiEndpoint(target.endpoint).permission)))
         throw new ApplicationError('permission');
       signal.throwIfAborted();
@@ -312,13 +441,23 @@ export function createAiChat(
         throw new ApplicationError('ai-interrupted');
       signal.throwIfAborted();
       dispatched = true;
-      await provider.requestText(
+      const tool =
+        requested &&
+        {
+          search: searchTool,
+          suggest: suggestionTool,
+          open: openTool,
+          sync: syncTool,
+          view: undefined,
+        }[requested.kind];
+      const call = await provider.requestText(
         target,
         key,
         messages,
         signal,
         async (text, mode) => {
           signal.throwIfAborted();
+          if (tool) return;
           if (mode === 'replace') output = '';
           const room = maxOutput - output.length;
           output += text.slice(0, room);
@@ -338,9 +477,49 @@ export function createAiChat(
           }
           if (text.length > room) throw new ApplicationError('ai-incomplete');
         },
+        tool,
       );
       signal.throwIfAborted();
-      if (!output.trim()) throw new ApplicationError('ai-capability');
+      if (requested?.kind === 'search') {
+        const query = toolInput(call, searchTool, localSearchConditionsSchema);
+        assertNoCredentials(query, secrets);
+        const { projects: matches, ...result } = await projects.search({
+          ...query,
+          keywordExpansions: query.keywordExpansions ?? [],
+          accountIds: requested.accountIds,
+        });
+        signal.throwIfAborted();
+        action = {
+          kind: 'search',
+          result: { ...result, projects: matches.map(projectRef) },
+        };
+      } else if (requested?.kind === 'suggest' && project) {
+        const proposal = toolInput(
+          call,
+          suggestionTool,
+          recordSuggestionSchema,
+        );
+        assertNoCredentials(proposal, secrets);
+        action = previewRecord(project, proposal, selection.contextRevision);
+      } else if (requested?.kind === 'open' && project) {
+        toolInput(call, openTool, noToolArgumentsSchema);
+        action = { kind: 'open', project: projectRef(project) };
+      } else if (requested?.kind === 'sync') {
+        toolInput(call, syncTool, noToolArgumentsSchema);
+        const account = (await targets()).accounts.find(
+          ({ id }) => id === requested.accountId,
+        );
+        if (!account) throw new ApplicationError('not-found');
+        if (!account.connected || !account.starSyncAvailable)
+          throw new ApplicationError('unsupported');
+        signal.throwIfAborted();
+        action = { kind: 'sync', account };
+      } else {
+        if (call) throw new ApplicationError('forbidden');
+        if (!output.trim()) throw new ApplicationError('ai-capability');
+        if (requested?.kind === 'view' && project)
+          action = { kind: 'view', project: projectRef(project) };
+      }
       outcome = { status: 'succeeded' };
     } catch (error) {
       if (signal.reason === 'cancelled') outcome = { status: 'cancelled' };
@@ -361,7 +540,7 @@ export function createAiChat(
     );
     return (await checkpoint(
       id,
-      { ...turn, assistant: safe, ...outcome },
+      { ...turn, assistant: safe, action, ...outcome },
       dispatched && outcome.status === 'interrupted',
     ))
       ? outcome
@@ -369,6 +548,18 @@ export function createAiChat(
   }
 
   return {
+    targets,
+    async verifiedLink(id) {
+      validated(aiId, id);
+      const { project } = await transaction(
+        projects.projectStores,
+        'readonly',
+        (tx) => selectedProject(tx, id),
+      );
+      const ref = projectRef(project);
+      if (!ref.verified) throw new ApplicationError('unconfirmed');
+      return ref.url;
+    },
     profiles() {
       return transaction([profileStore], 'readonly', async (tx) => {
         const profiles = await result<StoredProfile[]>(
@@ -531,6 +722,86 @@ export function createAiChat(
         clearTimeout(timeout);
         active.delete(id);
       }
+    },
+    async resolveSuggestion(raw) {
+      const { conversationId, turnId, revision, contextRevision, decision } =
+        validated(aiSuggestionInputSchema, raw);
+      const tokens =
+        decision === 'apply'
+          ? ((await dependencies?.otherSavedTokens?.()) ?? [])
+          : [];
+      const { preview } = await transaction(
+        [conversationStore, credentialStore, ...projects.projectStores],
+        'readwrite',
+        async (tx) => {
+          const store = tx.objectStore(conversationStore);
+          const conversation = await result<StoredConversation | undefined>(
+            store.get(conversationId),
+          );
+          const turn = conversation?.turns.find((item) => item.id === turnId);
+          const preview = turn?.action;
+          if (
+            !conversation ||
+            turn?.status !== 'succeeded' ||
+            preview?.kind !== 'suggest'
+          )
+            throw new ApplicationError('not-found');
+          if (
+            (preview.status !== 'pending' && preview.status !== 'stale') ||
+            preview.revision !== revision ||
+            preview.contextRevision !== contextRevision
+          )
+            return { preview, saved: false };
+          const resolved = {
+            kind: preview.kind,
+            project: preview.project,
+            revision: preview.revision,
+          };
+          let next: AiSuggestion;
+          let saved = false;
+          if (decision === 'dismiss') {
+            next = { ...resolved, status: 'dismissed' };
+          } else {
+            const { project: current, contextRevision: currentContext } =
+              await selectedProject(tx, preview.project.id);
+            const fields = applyChanges(current.record, preview.changes);
+            if (
+              current.record.revision !== revision ||
+              currentContext !== contextRevision
+            ) {
+              next = previewRecord(current, fields, currentContext, true);
+              if (next.status === 'stale') {
+                const credentials = await result<StoredCredential[]>(
+                  tx.objectStore(credentialStore).getAll(),
+                );
+                const secrets = savedSecrets(credentials, tokens);
+                const { note, explanation, tags } = next.changes;
+                if (note)
+                  note.before = withoutCredentials(note.before, secrets, false);
+                if (explanation)
+                  explanation.before = withoutCredentials(
+                    explanation.before,
+                    secrets,
+                    false,
+                  );
+                if (tags)
+                  tags.before = tags.before.map((tag) =>
+                    withoutCredentials(tag, secrets, false),
+                  );
+              }
+            } else {
+              await projects.writeRecord(tx, current, fields);
+              next = { ...resolved, status: 'applied' };
+              saved = true;
+            }
+          }
+          turn.action = next;
+          await result(store.put(conversation));
+          return { preview: next, saved };
+        },
+        ({ saved }) => saved,
+      );
+      return preview;
     },
     async cancel(id, turnId) {
       validated(aiId, id);

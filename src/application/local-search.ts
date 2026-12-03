@@ -20,8 +20,13 @@ export const LOCAL_SEARCH_FIELDS = [
   'tags',
 ] as const;
 
-export const localSearchQuerySchema = z.strictObject({
+export const localSearchConditionsSchema = z.strictObject({
   text: z.string().max(2000).trim().default(''),
+  keywordExpansions: z
+    .array(z.string().trim().min(1).max(200))
+    .max(8)
+    .transform((values) => [...new Set(values)])
+    .optional(),
   fields: z
     .array(z.enum(LOCAL_SEARCH_FIELDS))
     .min(1)
@@ -29,7 +34,6 @@ export const localSearchQuerySchema = z.strictObject({
     .default([...LOCAL_SEARCH_FIELDS])
     .transform((values) => [...new Set(values)]),
   platform: z.enum(['github', 'gitee']).optional(),
-  accountId: z.string().uuid().optional(),
   starState: z
     .enum(['active', 'cancelled', 'unconfirmed', 'all'])
     .default('active'),
@@ -45,6 +49,14 @@ export const localSearchQuerySchema = z.strictObject({
     .enum(['starred-desc', 'modified-desc', 'updated-desc', 'name-asc'])
     .default('modified-desc'),
 });
+
+export const searchAccountIdsSchema = z.array(z.uuid()).min(1).max(100);
+export const localSearchQuerySchema = localSearchConditionsSchema
+  .extend({
+    accountId: z.uuid().optional(),
+    accountIds: searchAccountIdsSchema.optional(),
+  })
+  .refine(({ accountId, accountIds }) => !(accountId && accountIds));
 
 function scopeKey(platform: string, scope: ProjectScope) {
   return JSON.stringify([
@@ -82,23 +94,22 @@ export function searchSnapshot(
   snapshot: AppSnapshot,
   query: AppliedLocalSearchQuery,
 ): LocalSearchResult {
+  const accountIds = query.accountId ? [query.accountId] : query.accountIds;
+  const selectedAccounts = accountIds && new Set(accountIds);
+  const accounts = snapshot.accounts.filter(
+    (account) => !selectedAccounts || selectedAccounts.has(account.id),
+  );
+  const inScope = accounts.filter(
+    (account) => !query.platform || account.platform === query.platform,
+  );
   if (
-    query.accountId &&
-    !snapshot.accounts.some(
-      (account) =>
-        account.id === query.accountId &&
-        (!query.platform || account.platform === query.platform),
-    )
+    selectedAccounts &&
+    (accounts.length !== selectedAccounts.size || !inScope.length)
   )
     throw new ApplicationError('invalid');
 
   const sources = new Map<string, LocalSearchSource>();
-  for (const account of snapshot.accounts) {
-    if (
-      (query.platform && account.platform !== query.platform) ||
-      (query.accountId && account.id !== query.accountId)
-    )
-      continue;
+  for (const account of inScope) {
     const state = snapshot.syncs[account.id];
     const scope: ProjectScope = {
       kind: 'platform-account',
@@ -119,14 +130,16 @@ export function searchSnapshot(
         state.lastSuccessfulAt === null,
     });
   }
-  const terms = query.text.toLowerCase().split(/\s+/).filter(Boolean);
+  const alternatives = [query.text, ...(query.keywordExpansions ?? [])]
+    .filter(Boolean)
+    .map((text) => text.toLowerCase().split(/\s+/));
   const projects = snapshot.projects.filter((project) => {
     const { repository, scope, record } = project;
     if (
       (query.platform && repository.platform !== query.platform) ||
-      (query.accountId &&
+      (selectedAccounts &&
         (scope.kind !== 'platform-account' ||
-          scope.accountId !== query.accountId))
+          !selectedAccounts.has(scope.accountId)))
     )
       return false;
     const key = scopeKey(repository.platform, scope);
@@ -164,7 +177,7 @@ export function searchSnapshot(
     )
       return false;
     if (!query.tags.every((tag) => record.tags.includes(tag))) return false;
-    if (!terms.length) return true;
+    if (!alternatives.length) return true;
     const values = query.fields
       .flatMap((field): string[] => {
         switch (field) {
@@ -189,7 +202,9 @@ export function searchSnapshot(
         }
       })
       .map((value) => value.toLowerCase());
-    return terms.every((term) => values.some((value) => value.includes(term)));
+    return alternatives.some((terms) =>
+      terms.every((term) => values.some((value) => value.includes(term))),
+    );
   });
   projects.sort((left, right) => {
     if (query.sort !== 'name-asc') {

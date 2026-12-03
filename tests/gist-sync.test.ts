@@ -189,6 +189,59 @@ async function edit(app: App, fields: { note?: string; explanation?: string }) {
 }
 
 describe('encrypted Gist automatic sync', () => {
+  it('queues Gist sync only when an AI preview writes a personal record', async () => {
+    const cloud = cloudFixture();
+    const { app } = await cloud.device(true, {
+      ai: {
+        canAccess: async () => true,
+        requestText: async () => ({
+          name: 'propose_record',
+          input: { note: 'New local note' },
+        }),
+      },
+    });
+    await app.configureGistSync(target, scopes, true);
+    await app.unlockGistSync(target, password);
+    await app.runGistSync(true);
+    expect((await app.getGistSyncStatus()).pending).toBe(false);
+    const profile = await app.aiChat.saveProfile({
+      name: 'Fixture model',
+      protocol: 'openai-chat',
+      endpoint: 'https://model.example.test/api',
+      model: 'fixture',
+      streaming: false,
+      allowInsecureHttp: false,
+      credential: { action: 'keep' },
+    });
+    const project = (await app.snapshot()).projects[0];
+    if (!project) throw new Error('Missing fixture project');
+    for (const decision of ['dismiss', 'apply'] as const) {
+      const turnId = crypto.randomUUID();
+      await expect(
+        app.aiChat.send({
+          conversationId: null,
+          turnId,
+          message: 'Suggest a note',
+          profileId: profile.id,
+          profileRevision: profile.revision,
+          action: { kind: 'suggest', projectId: project.id },
+        }),
+      ).resolves.toMatchObject({ status: 'succeeded' });
+      expect((await app.getGistSyncStatus()).pending).toBe(false);
+      await app.aiChat.resolveSuggestion({
+        conversationId: turnId,
+        turnId,
+        revision: project.record.revision,
+        contextRevision: null,
+        decision,
+      });
+      expect((await app.getGistSyncStatus()).pending).toBe(
+        decision === 'apply',
+      );
+    }
+    await app.close();
+  });
+
   it('keeps edits while locked and across reopen, then debounces writes before recoverable upload', async () => {
     const cloud = cloudFixture();
     const { app, open } = await cloud.device(true);

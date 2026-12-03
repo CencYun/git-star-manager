@@ -286,6 +286,8 @@ export const applicationClient: ApplicationClient = {
     return account;
   },
   async syncAccount(accountId) {
+    if (aiSurface && extension)
+      return request({ type: 'sync-account', accountId });
     const account = snapshot?.accounts.find((item) => item.id === accountId);
     if (!account) throw new Error('invalid');
     const permission = extension
@@ -295,6 +297,7 @@ export const applicationClient: ApplicationClient = {
     if (extension) await request({ type: 'sync-account', accountId });
     else await (await local()).syncAccount(accountId);
     await refresh();
+    return snapshot?.syncs[accountId]?.status ?? null;
   },
   async disconnectAccount(accountId) {
     if (extension) await request({ type: 'disconnect-account', accountId });

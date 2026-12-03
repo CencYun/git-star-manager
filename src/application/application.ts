@@ -78,6 +78,7 @@ interface StoredProject {
   syncGeneration?: number;
 }
 interface StoredRepository extends Repository {
+  aiContextRevision?: string;
   id: string;
   scopeKey: string;
 }
@@ -571,11 +572,17 @@ function projectView(
   record: StoredRecord | undefined,
 ): StarProject {
   if (!project || !repository || !record) throw new ApplicationError('invalid');
-  const { id: repositoryId, scopeKey, ...metadata } = repository;
+  const {
+    id: repositoryId,
+    scopeKey,
+    aiContextRevision,
+    ...metadata
+  } = repository;
   const { id: recordId, ...personal } = record;
   const { syncGeneration, ...membership } = project;
   void repositoryId;
   void scopeKey;
+  void aiContextRevision;
   void recordId;
   void syncGeneration;
   return {
@@ -670,10 +677,7 @@ async function readBackupSelection(
   };
 }
 
-async function loadProject(
-  tx: IDBTransaction,
-  id: string,
-): Promise<StarProject> {
+async function loadProjectContext(tx: IDBTransaction, id: string) {
   const [project, repository, record] = await Promise.all([
     result<StoredProject | undefined>(tx.objectStore('projects').get(id)),
     result<StoredRepository | undefined>(
@@ -681,8 +685,37 @@ async function loadProject(
     ),
     result<StoredRecord | undefined>(tx.objectStore('records').get(id)),
   ]);
-  return projectView(project, repository, record);
+  return {
+    project: projectView(project, repository, record),
+    contextRevision: repository?.aiContextRevision ?? null,
+  };
 }
+
+async function loadProject(
+  tx: IDBTransaction,
+  id: string,
+): Promise<StarProject> {
+  return (await loadProjectContext(tx, id)).project;
+}
+
+function repositoryWithContextRevision(
+  next: StoredRepository,
+  previous: StoredRepository | undefined,
+) {
+  if (!previous) return next;
+  const changed =
+    previous.url !== next.url ||
+    previous.platformDescription !== next.platformDescription ||
+    JSON.stringify(previous.topics ?? null) !==
+      JSON.stringify(next.topics ?? null);
+  return {
+    ...next,
+    aiContextRevision: changed
+      ? crypto.randomUUID()
+      : previous.aiContextRevision,
+  };
+}
+
 function syncView(sync: StoredSyncState): AccountSyncState {
   return {
     status: sync.status,
@@ -744,7 +777,7 @@ export function createApplication(
     stores: string[],
     mode: IDBTransactionMode,
     work: (tx: IDBTransaction) => Promise<T>,
-    trackGist = true,
+    trackGist: boolean | ((value: T) => boolean) = true,
   ): Promise<T> {
     const db = await getDatabase();
     if (closed) throw new ApplicationError('storage');
@@ -770,7 +803,9 @@ export function createApplication(
     try {
       const value = await work(tx);
       const dirty =
-        track && (await markGistSyncDirty(tx, clock.now().getTime()));
+        track &&
+        (typeof trackGist !== 'function' || trackGist(value)) &&
+        (await markGistSyncDirty(tx, clock.now().getTime()));
       await complete;
       if (dirty) dependencies.onGistSyncProgress?.();
       return value;
@@ -881,7 +916,9 @@ export function createApplication(
               ...(previousUrls?.length ? { previousUrls } : {}),
             };
       tx.objectStore('projects').put(project);
-      tx.objectStore('repositories').put(repository);
+      tx.objectStore('repositories').put(
+        repositoryWithContextRevision(repository, previous),
+      );
       if (!existing) {
         const record: StoredRecord = {
           id,
@@ -897,6 +934,22 @@ export function createApplication(
     });
   }
 
+  async function writeRecord(
+    tx: IDBTransaction,
+    project: StarProject,
+    fields: RecordFields,
+  ) {
+    const record: StoredRecord = {
+      id: project.id,
+      note: fields.note,
+      explanation: fields.explanation,
+      tags: [...new Set(fields.tags.filter(Boolean))],
+      revision: project.record.revision + 1,
+      updatedAt: nowIso(),
+    };
+    await result(tx.objectStore('records').put(record));
+  }
+
   async function saveRecord(
     id: string,
     input: RecordFields,
@@ -909,15 +962,7 @@ export function createApplication(
       const project = await loadProject(tx, id);
       if (project.record.revision !== expectedRevision)
         throw new ApplicationError('conflict');
-      const record: StoredRecord = {
-        id,
-        note: fields.note,
-        explanation: fields.explanation,
-        tags: [...new Set(fields.tags.filter(Boolean))],
-        revision: expectedRevision + 1,
-        updatedAt: nowIso(),
-      };
-      await result(tx.objectStore('records').put(record));
+      await writeRecord(tx, project, fields);
       return loadProject(tx, id);
     });
   }
@@ -1051,7 +1096,7 @@ export function createApplication(
       ...(previousUrls && previousUrls.length > 0 ? { previousUrls } : {}),
     };
     tx.objectStore('projects').put(project);
-    repositories.put(repository);
+    repositories.put(repositoryWithContextRevision(repository, previous));
     if (!existing)
       tx.objectStore('records').add({
         id,
@@ -2090,7 +2135,18 @@ export function createApplication(
     return { document, syncConflictCount: 0 };
   }
 
-  const aiChat = createAiChat(transaction, nowIso, dependencies.ai);
+  const aiChat = createAiChat(
+    transaction,
+    nowIso,
+    {
+      snapshot: () => app.snapshot(),
+      search: (query) => app.search(query),
+      projectStores,
+      loadProject: loadProjectContext,
+      writeRecord,
+    },
+    dependencies.ai,
+  );
   const app: StarManagementApplication = {
     aiChat,
     getGistSyncStatus: gistSync.status,

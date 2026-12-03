@@ -1,13 +1,16 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   maxAiMessageLength,
   type AiConversation,
   type AiConversationSummary,
   type AiOutcome,
   type AiProfile,
+  type AiSendInput,
   type AiTarget,
   type AiTurn,
 } from '../application/ai-chat-types';
+import type { AiTargets } from '../application/ai-tools';
+import { AiActionCard, AiActionPicker, type AiDecision } from './ai-actions';
 import { applicationClient } from '../runtime/client';
 import { AiProfileEditor } from './ai-profile-editor';
 import { useConfirmation } from './confirmation';
@@ -42,8 +45,16 @@ function Turn({
   turn,
   onDelete,
   disabled,
+  targets,
+  onPick,
+  onOpen,
+  onDecision,
 }: {
   turn: AiTurn;
+  targets: AiTargets | null;
+  onPick(id: string): void;
+  onOpen(id: string): void;
+  onDecision(decision: AiDecision): void;
   onDelete(): void;
   disabled: boolean;
 }) {
@@ -67,6 +78,16 @@ function Turn({
           <h3>{t.aiAssistant}</h3>
           <p className="sm-ai-text">{turn.assistant}</p>
         </div>
+      )}
+      {turn.action && (
+        <AiActionCard
+          action={turn.action}
+          targets={targets}
+          disabled={disabled}
+          onPick={onPick}
+          onOpen={onOpen}
+          onDecision={onDecision}
+        />
       )}
       {turn.status === 'failed' && (
         <p className="sm-help">{t[aiErrorKey(new Error(turn.error))]}</p>
@@ -101,6 +122,9 @@ export function AiChatPage() {
   } | null>(null);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [draft, setDraft] = useState('');
+  const messageInput = useRef<HTMLTextAreaElement>(null);
+  const [action, setAction] = useState<AiSendInput['action']>();
+  const [targets, setTargets] = useState<AiTargets | null>(null);
   const [running, setRunning] = useState<{
     conversationId: string;
     turnId: string;
@@ -113,9 +137,27 @@ export function AiChatPage() {
   const profile = profiles?.find((item) => item.id === profileId);
   const visibleId = running?.conversationId ?? selected;
   const conversation = transcript?.id === visibleId ? transcript?.value : null;
+  const needsTargets = Boolean(
+    action || conversation?.turns.some((turn) => turn.action),
+  );
   const awaitingHistory = Boolean(selected && transcript?.id !== visibleId);
   const otherRequestRunning = conversation?.turns.at(-1)?.status === 'running';
   const busy = Boolean(running || working || otherRequestRunning);
+  const hasTarget =
+    !action ||
+    action.kind === 'search' ||
+    (action.kind === 'sync'
+      ? targets?.accounts.some(
+          (account) =>
+            account.id === action.accountId &&
+            account.connected &&
+            account.starSyncAvailable,
+        )
+      : targets?.projects.some(
+          (project) =>
+            project.id === action.projectId &&
+            (action.kind !== 'open' || project.verified),
+        ));
   const target =
     running?.target ??
     (otherRequestRunning ? conversation?.turns.at(-1)?.target : profile);
@@ -144,6 +186,27 @@ export function AiChatPage() {
   }, []);
 
   useEffect(() => {
+    if (!needsTargets) return;
+    let stopped = false;
+    function load() {
+      void chat.targets().then(
+        (value) => {
+          if (!stopped) setTargets(value);
+        },
+        (cause: unknown) => {
+          if (!stopped) setError(aiErrorKey(cause));
+        },
+      );
+    }
+    load();
+    window.addEventListener('focus', load);
+    return () => {
+      stopped = true;
+      window.removeEventListener('focus', load);
+    };
+  }, [needsTargets, historyVersion]);
+
+  useEffect(() => {
     if (!visibleId) return;
     let stopped = false;
     let timer: number | undefined;
@@ -170,6 +233,7 @@ export function AiChatPage() {
     if (draft.trim() && !(await confirm(t.aiDiscardDraft))) return;
     setSelected(id);
     setDraft('');
+    setAction(undefined);
     setOutcome(null);
     setError(null);
     setActionNotice(null);
@@ -250,9 +314,30 @@ export function AiChatPage() {
     });
   }
 
+  async function resolveSuggestion(turnId: string, decision: AiDecision) {
+    if (!visibleId) return;
+    await doAction(async () => {
+      await chat.resolveSuggestion({
+        conversationId: visibleId,
+        turnId,
+        ...decision,
+      });
+      const value = await chat.conversation(visibleId);
+      setTranscript({ id: visibleId, value });
+    });
+  }
+
   async function send(event: FormEvent) {
     event.preventDefault();
-    if (busy || editor || awaitingHistory || !profile || !draft.trim()) return;
+    if (
+      busy ||
+      editor ||
+      awaitingHistory ||
+      !profile ||
+      !hasTarget ||
+      !draft.trim()
+    )
+      return;
     const turnId = crypto.randomUUID();
     const conversationId = selected ?? turnId;
     setRunning({ conversationId, turnId, target: profile });
@@ -267,6 +352,7 @@ export function AiChatPage() {
         profileId: profile.id,
         profileRevision: profile.revision,
         message: draft,
+        action,
       });
     } catch (cause) {
       const status =
@@ -500,6 +586,21 @@ export function AiChatPage() {
                         key={turn.id}
                         turn={turn}
                         disabled={busy}
+                        targets={targets}
+                        onPick={(projectId) => {
+                          setAction({
+                            kind: 'view',
+                            projectId,
+                            searchTurnId: turn.id,
+                          });
+                          messageInput.current?.focus();
+                        }}
+                        onOpen={(projectId) =>
+                          void doAction(() => chat.openProject(projectId))
+                        }
+                        onDecision={(decision) =>
+                          void resolveSuggestion(turn.id, decision)
+                        }
                         onDelete={() => void deleteHistory('turn', turn.id)}
                       />
                     ))}
@@ -509,20 +610,31 @@ export function AiChatPage() {
                   className="sm-ai-stack"
                   onSubmit={(event) => void send(event)}
                 >
+                  <AiActionPicker
+                    action={action}
+                    targets={targets}
+                    onChange={setAction}
+                    disabled={busy}
+                  />
                   <div className="sm-field">
                     <label htmlFor="ai-message">{t.aiMessage}</label>
                     <textarea
                       id="ai-message"
+                      ref={messageInput}
                       rows={3}
                       maxLength={maxAiMessageLength}
                       value={draft}
                       readOnly={Boolean(running)}
                       onChange={(event) => setDraft(event.target.value)}
-                      aria-describedby="ai-context-help"
+                      aria-describedby={
+                        action?.kind === 'view' || action?.kind === 'suggest'
+                          ? 'ai-project-fields'
+                          : 'ai-context-help'
+                      }
                     />
                   </div>
                   <p id="ai-context-help" className="sm-help">
-                    {t.aiContextHelp}
+                    {action ? t.aiActionContextHelp : t.aiContextHelp}
                   </p>
                   <div className="sm-button-row">
                     <Button
@@ -533,6 +645,7 @@ export function AiChatPage() {
                         awaitingHistory ||
                         Boolean(editor) ||
                         !profile ||
+                        !hasTarget ||
                         !draft.trim()
                       }
                     >

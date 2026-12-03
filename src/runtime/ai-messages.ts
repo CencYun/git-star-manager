@@ -10,6 +10,11 @@ import {
   type AiOutcome,
   type AiProfile,
 } from '../application/ai-chat-types';
+import {
+  aiSuggestionInputSchema,
+  type AiSuggestion,
+  type AiTargets,
+} from '../application/ai-tools';
 import { validated } from '../application/validation';
 import { CHANNEL } from './messages';
 
@@ -18,6 +23,17 @@ const conversationId = aiId;
 const turnId = aiId;
 const aiMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ channel, type: z.literal('ai-profiles') }),
+  z.strictObject({ channel, type: z.literal('ai-targets') }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-verified-link'),
+    projectId: aiId,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-resolve-suggestion'),
+    input: aiSuggestionInputSchema,
+  }),
   z.strictObject({
     channel,
     type: z.literal('ai-save-profile'),
@@ -67,6 +83,9 @@ export type AiRequest = WithoutChannel<z.input<typeof aiMessageSchema>>;
 
 export interface AiResponseValues {
   'ai-profiles': AiProfile[];
+  'ai-targets': AiTargets;
+  'ai-verified-link': string;
+  'ai-resolve-suggestion': AiSuggestion;
   'ai-save-profile': AiProfile;
   'ai-delete-profile': null;
   'ai-conversations': AiConversationSummary[];
@@ -91,6 +110,12 @@ export function isAiMessage(raw: unknown): boolean {
 export async function handleAiMessage(raw: unknown, chat: AiChat) {
   const message = validated(aiMessageSchema, raw);
   switch (message.type) {
+    case 'ai-targets':
+      return chat.targets();
+    case 'ai-verified-link':
+      return chat.verifiedLink(message.projectId);
+    case 'ai-resolve-suggestion':
+      return chat.resolveSuggestion(message.input);
     case 'ai-profiles':
       return chat.profiles();
     case 'ai-save-profile':

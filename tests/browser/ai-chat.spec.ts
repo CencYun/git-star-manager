@@ -1,6 +1,27 @@
 import { createServer } from 'node:http';
 import type { BrowserContext, Page } from '@playwright/test';
+import type {
+  AppRequest,
+  ResponseValues,
+  RpcResult,
+} from '../../src/runtime/messages';
 import { expect, test } from './fixtures';
+
+async function rpc<T extends AppRequest>(
+  page: Page,
+  message: T,
+): Promise<ResponseValues[T['type']]> {
+  const result = await page.evaluate(
+    async (payload) =>
+      (await chrome.runtime.sendMessage({
+        channel: 'star-manager',
+        ...payload,
+      })) as RpcResult<ResponseValues[T['type']]>,
+    message,
+  );
+  if (!result.ok) throw new Error(result.code);
+  return result.value;
+}
 
 const targets = [
   {
@@ -360,6 +381,340 @@ test('keeps streamed text across a real worker stop and cancels without resendin
       page.getByText('Private text before a reply', { exact: true }),
     ).toHaveCount(0);
     expect(requests).toBe(3);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('AI search, sync, verified links and reviewed changes reach the real local library', async ({
+  context,
+  extensionId,
+}) => {
+  const requests: string[] = [];
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += String(chunk);
+    requests.push(body);
+    const name = [
+      'search_local',
+      'propose_record',
+      'open_project',
+      'request_sync',
+    ].find((name) => body.includes(`"name":"${name}"`));
+    if (!name) {
+      if (body.includes('Why did this project match?')) {
+        response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+          JSON.stringify({
+            choices: [
+              {
+                message: { content: 'Its name matches portable and CLI.' },
+                finish_reason: 'stop',
+              },
+            ],
+          }),
+        );
+      } else response.writeHead(422).end();
+      return;
+    }
+    const args =
+      name === 'search_local'
+        ? {
+            text: body.includes('Search for absent')
+              ? 'absent'
+              : 'portable cli',
+            keywordExpansions: body.includes('Search for absent')
+              ? []
+              : ['portable terminal'],
+            sort: 'name-asc',
+          }
+        : name === 'propose_record'
+          ? { note: 'Reviewed offline tool', tags: ['cli'] }
+          : {};
+    response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+      JSON.stringify({
+        choices: [
+          {
+            message: {
+              content: 'Fabricated repository',
+              tool_calls: [
+                {
+                  id: 'call_1',
+                  type: 'function',
+                  function: { name, arguments: JSON.stringify(args) },
+                },
+              ],
+            },
+            finish_reason: 'tool_calls',
+          },
+        ],
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string')
+      throw new Error('Expected fixture port');
+    const origin = `http://127.0.0.1:${address.port}`;
+    const page = await openChat(await context.newPage(), extensionId);
+    const manager = await context.newPage();
+    await manager.goto(`chrome-extension://${extensionId}/manager.html`);
+    let failSync = false;
+    const repositories = ['portable-cli', 'portable-terminal'].map(
+      (name, index) => ({
+        id: 90001 + index,
+        name,
+        owner: { login: 'smoke' },
+        description: 'Fixture platform description',
+        topics: ['portable'],
+        updated_at: '2026-01-01T00:00:00Z',
+      }),
+    );
+    const platformRequests: string[] = [];
+    await context.route('https://api.github.com/**', async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const method = route.request().method();
+      platformRequests.push(`${method} ${path}`);
+      if (method === 'GET' && path === '/user') {
+        await route.fulfill({ json: { id: 111, login: 'fixture-account' } });
+      } else if (method === 'GET' && path === '/user/starred') {
+        if (failSync) await route.fulfill({ status: 500 });
+        else
+          await route.fulfill({
+            json: repositories.map((repo) => ({
+              repo,
+              starred_at: '2026-02-03T04:05:06Z',
+            })),
+          });
+      } else {
+        throw new Error(`Unexpected platform request ${method} ${path}`);
+      }
+    });
+    await grantHost(context, extensionId, 'https://api.github.com/*');
+    await grantHost(context, extensionId, `${origin}/*`);
+    const token = manager.locator('#token-github');
+    await token.fill('fixture-platform-key');
+    await manager
+      .locator('form')
+      .filter({ has: token })
+      .getByRole('button', { name: 'Connect account', exact: true })
+      .click();
+    await expect
+      .poll(
+        async () => (await rpc(manager, { type: 'snapshot' })).accounts.length,
+      )
+      .toBe(1);
+    const account = (await rpc(manager, { type: 'snapshot' })).accounts[0];
+    if (!account) throw new Error('Expected fixture account');
+    await rpc(manager, { type: 'sync-account', accountId: account.id });
+    const local = (await rpc(manager, { type: 'snapshot' })).projects.find(
+      (item) => item.repository.name === 'portable-cli',
+    );
+    if (!local) throw new Error('Expected synced local project');
+    failSync = true;
+    await rpc(manager, { type: 'sync-account', accountId: account.id });
+    expect(
+      (await rpc(manager, { type: 'snapshot' })).syncs[account.id]?.incomplete,
+    ).toBe(true);
+
+    await createProfile(
+      page,
+      `${origin}/v1/chat/completions`,
+      'openai-chat',
+      'Tool fixture',
+    );
+    await page
+      .getByRole('combobox', { name: 'Active AI profile' })
+      .selectOption({ label: 'Tool fixture' });
+    const mode = page.getByRole('combobox', {
+      name: 'Chat action',
+      exact: true,
+    });
+    await mode.selectOption('search');
+    await sendMessage(page, 'Find my portable CLI projects');
+    const results = page
+      .getByRole('region', { name: 'Search results', exact: true })
+      .first();
+    await expect(results).toContainText('portable-cli');
+    await expect(results).toContainText('portable-terminal');
+    await expect(results).toContainText(local.id);
+    await expect(results).toContainText('portable terminal');
+    await expect(results).toContainText('incomplete');
+    await expect(
+      page.getByText('Fabricated repository', { exact: true }),
+    ).toHaveCount(0);
+    expect(requests[0]).not.toContain('Fixture platform description');
+    expect(requests[0]).not.toContain('fixture-platform-key');
+
+    await sendMessage(page, 'Search for absent');
+    await expect(
+      page.getByText('No matches found in the currently synced data.', {
+        exact: true,
+      }),
+    ).toBeVisible();
+    const sync = results.getByRole('button', {
+      name: /Sync now.*fixture-account/,
+    });
+    await sync.click();
+    await expect(results.getByRole('alert')).toContainText(
+      'Sync failed; last successful data is retained',
+    );
+    const syncRequests = platformRequests.filter(
+      (entry) => entry === 'GET /user/starred',
+    ).length;
+    failSync = false;
+    await results
+      .getByRole('button', { name: /Sync now.*fixture-account/ })
+      .click();
+    await expect
+      .poll(
+        () =>
+          platformRequests.filter((entry) => entry === 'GET /user/starred')
+            .length,
+      )
+      .toBeGreaterThan(syncRequests);
+    await expect
+      .poll(
+        async () =>
+          (await rpc(manager, { type: 'snapshot' })).syncs[account.id]?.status,
+      )
+      .toBe('complete');
+
+    await mode.selectOption('sync');
+    await page
+      .getByRole('combobox', { name: 'Platform account', exact: true })
+      .selectOption(account.id);
+    await sendMessage(page, 'Request a sync for this account');
+    const syncTurn = page.getByRole('listitem').filter({
+      has: page.getByText('Request a sync for this account', { exact: true }),
+    });
+    await syncTurn
+      .getByRole('button', { name: /Sync now.*fixture-account/ })
+      .click();
+    await expect(syncTurn).toContainText('Sync complete.');
+
+    await results
+      .getByRole('button', { name: /Ask about project · smoke\/portable-cli/ })
+      .click();
+    await expect(
+      page.getByRole('textbox', { name: 'Message', exact: true }),
+    ).toBeFocused();
+    await sendMessage(page, 'Why did this project match?');
+    await expect(
+      page.getByText('Its name matches portable and CLI.', { exact: true }),
+    ).toBeVisible();
+    const explanation = requests.find((body) =>
+      body.includes('Why did this project match?'),
+    );
+    expect(explanation).toContain('selectedProjectData');
+    expect(explanation).toContain('searchKeywords');
+    expect(explanation).not.toContain('portable-terminal');
+
+    await mode.selectOption('suggest');
+    await page
+      .getByRole('combobox', { name: 'Selected project' })
+      .selectOption(local.id);
+    await expect(
+      page.getByText('Project fields sent to the current model', {
+        exact: true,
+      }),
+    ).toBeVisible();
+    await sendMessage(page, 'Propose a note and a tag for this project');
+    const preview = page.getByRole('region', { name: 'Record change preview' });
+    await expect(preview).toContainText('Reviewed offline tool');
+    expect(
+      (await rpc(manager, { type: 'snapshot' })).projects.find(
+        ({ id }) => id === local.id,
+      )?.record.note,
+    ).toBe('');
+    const suggestion = requests.find((body) =>
+      body.includes('Propose a note and a tag for this project'),
+    );
+    expect(suggestion).toContain('Fixture platform description');
+    expect(suggestion).not.toContain('portable-terminal');
+
+    await rpc(manager, {
+      type: 'save-record',
+      projectId: local.id,
+      expectedRevision: local.record.revision,
+      fields: {
+        note: 'Concurrent manual note',
+        explanation: 'Keep my separate explanation',
+        tags: [],
+      },
+    });
+    await preview
+      .getByRole('button', { name: 'Confirm and save changes' })
+      .click();
+    await expect(preview).toContainText('Concurrent manual note');
+    expect(
+      (await rpc(manager, { type: 'snapshot' })).projects.find(
+        ({ id }) => id === local.id,
+      )?.record.note,
+    ).toBe('Concurrent manual note');
+    await preview
+      .getByRole('button', { name: 'Confirm updated changes' })
+      .click();
+    await expect(preview).toContainText('Record changes saved.');
+    await expect(
+      preview.getByRole('heading', { name: 'Record change preview' }),
+    ).toBeFocused();
+
+    await manager.goto(
+      `chrome-extension://${extensionId}/manager.html?project=${local.id}`,
+    );
+    await expect(
+      manager.getByRole('textbox', { name: 'Note', exact: true }),
+    ).toHaveValue('Reviewed offline tool');
+    expect(
+      (await rpc(manager, { type: 'snapshot' })).projects.find(
+        ({ id }) => id === local.id,
+      ),
+    ).toMatchObject({
+      record: { explanation: 'Keep my separate explanation', tags: ['cli'] },
+      repository: { platformDescription: 'Fixture platform description' },
+    });
+
+    await mode.selectOption('open');
+    await page
+      .getByRole('combobox', { name: 'Selected project' })
+      .selectOption(local.id);
+    await sendMessage(page, 'Open this repository');
+    const open = page.getByRole('button', {
+      name: 'Open repository (new tab)',
+      exact: true,
+    });
+    await expect(open).toBeVisible();
+    const firstRepo = repositories[0];
+    if (!firstRepo) throw new Error('Expected fixture repository');
+    firstRepo.name = 'renamed-cli';
+    await rpc(manager, { type: 'sync-account', accountId: account.id });
+    // Chromium can start an extension-created tab's first navigation before Playwright routes it.
+    await page.evaluate(() => {
+      const create = chrome.tabs.create.bind(chrome.tabs);
+      Object.defineProperty(chrome.tabs, 'create', {
+        value: (options: chrome.tabs.CreateProperties) => {
+          sessionStorage.setItem('fixture-navigation', JSON.stringify(options));
+          return create({ ...options, url: 'about:blank' });
+        },
+      });
+    });
+    const [opened] = await Promise.all([
+      context.waitForEvent('page'),
+      open.click(),
+    ]);
+    const target = await page.evaluate(() =>
+      sessionStorage.getItem('fixture-navigation'),
+    );
+    expect(target && JSON.parse(target)).toEqual({
+      url: 'https://github.com/smoke/renamed-cli',
+    });
+    await expect(opened).toHaveURL('about:blank');
+    expect(await opened.evaluate(() => window.opener === null)).toBe(true);
+    expect(platformRequests.every((entry) => entry.startsWith('GET '))).toBe(
+      true,
+    );
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

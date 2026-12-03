@@ -12,6 +12,7 @@ import type {
   LocalSearchQuery,
   LocalSearchResult,
   Platform,
+  PlatformAccount,
 } from '../application/types';
 import {
   LOCAL_SEARCH_FIELDS,
@@ -185,7 +186,7 @@ export function useLocalSearch({
   };
 }
 
-function fieldLabel(
+export function fieldLabel(
   field: LocalSearchField,
   t: Record<TranslationKey, string>,
 ) {
@@ -217,7 +218,7 @@ function formatTime(
   }).format(new Date(value));
 }
 
-function sourceStatus(
+export function sourceStatus(
   status: LocalSearchResult['completeness']['sources'][number]['status'],
   t: Record<TranslationKey, string>,
 ) {
@@ -241,7 +242,7 @@ function sourceStatus(
 function querySummary(
   query: LocalSearchQuery,
   t: Record<TranslationKey, string>,
-  snapshot: AppSnapshot | null,
+  accounts: readonly Pick<PlatformAccount, 'id' | 'login'>[],
 ) {
   const fields = (query.fields ?? LOCAL_SEARCH_FIELDS).map((field) =>
     fieldLabel(field, t),
@@ -260,13 +261,16 @@ function querySummary(
     }`,
   ];
   if (query.platform) values.push(`${t.platform}: ${t[query.platform]}`);
-  if (query.accountId) {
-    const account = snapshot?.accounts.find(
-      (item) => item.id === query.accountId,
-    );
+  if (query.keywordExpansions)
     values.push(
-      `${t.platformAccount}: ${account?.login ?? `${t.unknownValue} (${query.accountId})`}`,
+      `${t.aiKeywordExpansions}: ${query.keywordExpansions.join(' / ') || t.searchNone}`,
     );
+  const accountIds = query.accountId ? [query.accountId] : query.accountIds;
+  if (accountIds?.length) {
+    const names = accountIds.map(
+      (id) => accounts.find((item) => item.id === id)?.login ?? id,
+    );
+    values.push(`${t.platformAccount}: ${names.join(', ')}`);
   }
   if (query.tags?.length)
     values.push(`${t.filterTags}: ${query.tags.join(', ')}`);
@@ -304,8 +308,12 @@ export function LocalSearchSummary({
   state,
   snapshot,
 }: {
-  state: SearchState;
-  snapshot: AppSnapshot | null;
+  state: Pick<SearchState, 'loading' | 'error'> & {
+    result: Omit<LocalSearchResult, 'projects'> | null;
+  };
+  snapshot: {
+    accounts: readonly Pick<PlatformAccount, 'id' | 'login'>[];
+  } | null;
 }) {
   const { t, preferences } = useUI();
   if (state.loading)
@@ -324,7 +332,8 @@ export function LocalSearchSummary({
           {t.searchCount.replace('{count}', String(result.total))}
         </strong>
         {' · '}
-        {t.searchConditions}: {querySummary(result.query, t, snapshot)}
+        {t.searchConditions}:{' '}
+        {querySummary(result.query, t, snapshot?.accounts ?? [])}
       </p>
       <p className="sm-help">
         {t.searchCoverage}:{' '}

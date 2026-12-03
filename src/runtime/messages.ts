@@ -13,6 +13,7 @@ import type {
   GistSyncConflict,
 } from '../application/types';
 import type {
+  AccountSyncState,
   AppSnapshot,
   LocalSearchQuery,
   LocalSearchResult,
@@ -142,7 +143,7 @@ export interface ResponseValues extends AiResponseValues {
   'set-sync-schedule': null;
   'sync-on-open': null;
   'connect-account': PlatformAccount;
-  'sync-account': null;
+  'sync-account': AccountSyncState['status'] | null;
   'disconnect-account': null;
   'delete-account-data': null;
   'claim-project': { projectId: string };

@@ -521,6 +521,7 @@ describe('Star Management Application local exact search', () => {
       { accountId: 'missing-account' },
       { accountId: crypto.randomUUID() },
       { accountId: account.id, platform: 'gitee' },
+      { accountIds: [account.id], platform: 'gitee' },
     ];
     for (const query of invalid)
       await expect(app.search(query as LocalSearchQuery)).rejects.toMatchObject(
