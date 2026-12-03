@@ -15,6 +15,14 @@ import {
   type AiOutcome,
   type AiProfile,
 } from '../application/ai-chat-types';
+import { aiImageSchema, type AiImage } from '../application/ai-image';
+import {
+  aiVisualImageSchema,
+  aiVisualRequestSchema,
+  type AiVisualCard,
+  type AiVisualFields,
+  type AiVisualOutcome,
+} from '../application/ai-visual-types';
 import {
   aiSuggestionInputSchema,
   type AiSuggestion,
@@ -90,6 +98,58 @@ const aiMessageSchema = z.discriminatedUnion('type', [
     input: aiBatchReviewSchema,
   }),
   z.strictObject({ channel, type: z.literal('ai-clear-history') }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-visual-fields'),
+    projectId: aiId,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-visual-request'),
+    input: aiVisualRequestSchema,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-visual-cancel'),
+    requestId: aiId,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-visual-card'),
+    projectId: aiId,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-visual-save'),
+    projectId: aiId,
+    image: aiVisualImageSchema,
+    expectedRevision: aiId.nullable(),
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-visual-delete'),
+    projectId: aiId,
+    expectedRevision: aiId,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-chat-image'),
+    conversationId,
+    turnId,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-chat-image-save'),
+    conversationId,
+    turnId,
+    image: aiImageSchema,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-chat-image-delete'),
+    conversationId,
+    turnId,
+  }),
 ]);
 
 type WithoutChannel<T> = T extends { channel: typeof CHANNEL }
@@ -114,6 +174,15 @@ export interface AiResponseValues {
   'ai-delete-turn': null;
   'ai-delete-conversation': null;
   'ai-clear-history': null;
+  'ai-visual-fields': AiVisualFields;
+  'ai-visual-request': AiVisualOutcome;
+  'ai-visual-cancel': null;
+  'ai-visual-card': AiVisualCard | null;
+  'ai-visual-save': AiVisualCard;
+  'ai-visual-delete': null;
+  'ai-chat-image': AiImage | null;
+  'ai-chat-image-save': null;
+  'ai-chat-image-delete': null;
 }
 
 export function isAiMessage(raw: unknown): boolean {
@@ -162,6 +231,36 @@ export async function handleAiMessage(raw: unknown, chat: AiChat) {
       return null;
     case 'ai-delete-conversation':
       await chat.deleteConversation(message.conversationId);
+      return null;
+    case 'ai-visual-fields':
+      return chat.visualCardFields(message.projectId);
+    case 'ai-visual-request':
+      return chat.requestVisualCard(message.input);
+    case 'ai-visual-cancel':
+      await chat.cancelVisualCard(message.requestId);
+      return null;
+    case 'ai-visual-card':
+      return chat.visualCard(message.projectId);
+    case 'ai-visual-save':
+      return chat.saveVisualCard(
+        message.projectId,
+        message.image,
+        message.expectedRevision,
+      );
+    case 'ai-visual-delete':
+      await chat.deleteVisualCard(message.projectId, message.expectedRevision);
+      return null;
+    case 'ai-chat-image':
+      return chat.chatImage(message.conversationId, message.turnId);
+    case 'ai-chat-image-save':
+      await chat.saveChatImage(
+        message.conversationId,
+        message.turnId,
+        message.image,
+      );
+      return null;
+    case 'ai-chat-image-delete':
+      await chat.deleteChatImage(message.conversationId, message.turnId);
       return null;
     case 'ai-clear-history':
       await chat.clearHistory();

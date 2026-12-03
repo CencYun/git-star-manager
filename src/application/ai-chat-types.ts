@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { aiImageSchema, type AiImage } from './ai-image';
 import type { AiBatch, AiBatchControl, AiBatchReview } from './ai-batch-types';
 import {
   aiActionInputSchema,
@@ -9,6 +10,13 @@ import {
   type AiToolDefinition,
   type AiToolCall,
 } from './ai-tools';
+import type {
+  AiVisualCard,
+  AiVisualFields,
+  AiVisualImage,
+  AiVisualOutcome,
+  AiVisualRequest,
+} from './ai-visual-types';
 import { ApplicationError, validated } from './validation';
 
 export const aiId = z.uuid();
@@ -17,6 +25,7 @@ export const aiProtocols = [
   'openai-chat',
   'openai-responses',
   'anthropic-messages',
+  'openai-images',
 ] as const;
 export const maxAiMessageLength = 16_000;
 
@@ -27,6 +36,7 @@ export const aiProfileInputSchema = z.strictObject({
   endpoint: z.string().trim().min(1).max(2048),
   model: z.string().trim().min(1).max(200),
   streaming: z.boolean(),
+  imageInput: z.boolean().optional(),
   allowInsecureHttp: z.boolean(),
   credential: z.discriminatedUnion('action', [
     z.strictObject({ action: z.literal('keep') }),
@@ -50,6 +60,8 @@ export const aiSendInputSchema = z.strictObject({
   profileRevision: aiRevision,
   message: z.string().trim().min(1).max(maxAiMessageLength),
   action: aiActionInputSchema.optional(),
+  image: aiImageSchema.optional(),
+  imageConsent: z.literal(true).optional(),
 });
 
 export type AiProfileInput = z.input<typeof aiProfileInputSchema>;
@@ -63,6 +75,7 @@ export type AiTarget = Pick<
 export interface AiTextMessage {
   role: 'user' | 'assistant';
   content: string;
+  image?: AiImage;
 }
 export type AiTextProvider = (
   target: AiTarget,
@@ -77,10 +90,13 @@ export interface AiProfile extends AiTarget {
   id: string;
   revision: number;
   hasApiKey: boolean;
+  imageInput: boolean;
+  imageConsent: boolean;
 }
 
 export type AiOutcome =
-  | { status: 'succeeded' | 'cancelled' | 'interrupted' }
+  | { status: 'succeeded' }
+  | { status: 'cancelled' | 'interrupted' }
   | { status: 'failed'; error: ApplicationError['code'] };
 
 export type AiTurn = (AiOutcome | { status: 'running' }) & {
@@ -91,6 +107,8 @@ export type AiTurn = (AiOutcome | { status: 'running' }) & {
   user: string;
   assistant: string;
   action?: AiActionResult;
+  imageUnavailable?: true;
+  imageSaved?: true;
 };
 
 export interface AiConversation {
@@ -112,6 +130,23 @@ export interface AiChat {
   targets(): Promise<AiTargets>;
   verifiedLink(projectId: string): Promise<string>;
   send(input: AiSendInput): Promise<AiOutcome>;
+  visualCardFields(projectId: string): Promise<AiVisualFields>;
+  requestVisualCard(input: AiVisualRequest): Promise<AiVisualOutcome>;
+  cancelVisualCard(requestId: string): Promise<void>;
+  visualCard(projectId: string): Promise<AiVisualCard | null>;
+  saveVisualCard(
+    projectId: string,
+    image: AiVisualImage,
+    expectedRevision: string | null,
+  ): Promise<AiVisualCard>;
+  deleteVisualCard(projectId: string, expectedRevision: string): Promise<void>;
+  chatImage(conversationId: string, turnId: string): Promise<AiImage | null>;
+  saveChatImage(
+    conversationId: string,
+    turnId: string,
+    image: AiImage,
+  ): Promise<void>;
+  deleteChatImage(conversationId: string, turnId: string): Promise<void>;
   batch(id: string): Promise<AiBatch>;
   controlBatch(input: AiBatchControl): Promise<AiBatch>;
   reviewBatch(
@@ -173,6 +208,15 @@ export function aiEndpoint(input: string) {
 export function validateAiProfile(input: unknown) {
   const profile = validated(aiProfileInputSchema, input);
   const target = aiEndpoint(profile.endpoint);
+  if (profile.protocol === 'openai-images') {
+    if (
+      !/\/images\/?$/.test(new URL(target.endpoint).pathname) ||
+      target.endpoint.length > 2036
+    )
+      throw new ApplicationError('ai-image-endpoint');
+    if (profile.streaming || profile.imageInput)
+      throw new ApplicationError('ai-capability');
+  }
   if (target.insecure && !profile.allowInsecureHttp)
     throw new ApplicationError('ai-http-confirmation');
   return {

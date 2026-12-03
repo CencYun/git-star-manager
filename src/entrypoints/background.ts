@@ -28,7 +28,11 @@ import {
 } from '../application/validation';
 import type { Platform } from '../application/types';
 import { createPlatformAdapters } from '../platform/adapters';
-import { createAiTextProvider } from '../platform/ai-providers';
+import {
+  createAiImagesProvider,
+  createAiTextProvider,
+  type AiFetch,
+} from '../platform/ai-providers';
 import { isStarListUrl, platformForPage } from '../page/adapter';
 import {
   CHANNEL,
@@ -93,6 +97,14 @@ const gistBackups = createGistBackupService(async (input, init) => {
     throw new ApplicationError('permission');
   return fetch(url, init);
 }, gistStorage);
+const aiFetch: AiFetch = async (endpoint, init) => {
+  const { permission } = aiEndpoint(endpoint);
+  if (!(await chrome.permissions.contains({ origins: [permission] })))
+    throw new ApplicationError('permission');
+  init.signal?.throwIfAborted();
+  return fetch(endpoint, init);
+};
+const requestImage = createAiImagesProvider(aiFetch);
 const application = createApplication('star-manager', {
   ai: {
     async otherSavedTokens() {
@@ -121,13 +133,19 @@ const application = createApplication('star-manager', {
         await chrome.permissions.remove({ origins: [permission] });
       }
     },
-    requestText: createAiTextProvider(async (endpoint, init) => {
-      const { permission } = aiEndpoint(endpoint);
-      if (!(await chrome.permissions.contains({ origins: [permission] })))
-        throw new ApplicationError('permission');
-      init.signal?.throwIfAborted();
-      return fetch(endpoint, init);
-    }),
+    requestText: createAiTextProvider(aiFetch),
+    async requestImage(...args) {
+      // Images can take longer than the worker's idle window to send headers.
+      const keepAlive = setInterval(
+        () => void chrome.runtime.getPlatformInfo().catch(() => undefined),
+        20_000,
+      );
+      try {
+        return await requestImage(...args);
+      } finally {
+        clearInterval(keepAlive);
+      }
+    },
   },
   adapters: createPlatformAdapters(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));

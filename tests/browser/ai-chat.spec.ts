@@ -1,5 +1,8 @@
 import { createServer } from 'node:http';
 import type { BrowserContext, Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
+import type { AiProtocol } from '../../src/application/ai-chat-types';
+import { pixelPng } from '../fixtures/pixel-png';
 import type {
   AppRequest,
   ResponseValues,
@@ -77,9 +80,10 @@ async function openChat(manager: Page, extensionId: string) {
 async function createProfile(
   page: Page,
   endpoint: string,
-  protocol: (typeof targets)[number]['protocol'],
+  protocol: AiProtocol,
   name: string,
   streaming = false,
+  imageInput = false,
 ) {
   await page.getByRole('button', { name: 'New profile' }).click();
   await page.getByLabel('Profile name').fill(name);
@@ -93,6 +97,8 @@ async function createProfile(
     .fill('browser-fixture-model-key');
   if (streaming)
     await page.getByLabel('This model supports streaming text').check();
+  if (imageInput)
+    await page.getByLabel('This model accepts images in chat').check();
   const save = page.getByRole('button', { name: 'Save profile' });
   await save.click();
   await expect(page.getByRole('alert')).toContainText(
@@ -970,5 +976,280 @@ test('reviews and saves a fixed batch through pause, worker restart, resume and 
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+const pngFile = {
+  name: 'fixture.png',
+  mimeType: 'image/png',
+  buffer: Buffer.from(pixelPng, 'base64'),
+};
+
+async function imageFixture() {
+  const requests: Array<{ path: string; body: string; contentType?: string }> =
+    [];
+  const server = createServer(async (request, response) => {
+    const parts = [];
+    for await (const chunk of request) parts.push(chunk as Buffer);
+    const path = request.url ?? '';
+    const body = Buffer.concat(parts).toString('latin1');
+    requests.push({ path, body, contentType: request.headers['content-type'] });
+    const result =
+      path === '/v1/chat/completions'
+        ? {
+            choices: [
+              {
+                message: { content: 'Screenshot analyzed.' },
+                finish_reason: 'stop',
+              },
+            ],
+          }
+        : { data: [{ b64_json: pixelPng }] };
+    if (body.includes('Cancel the edit')) return;
+    response
+      .writeHead(200, { 'content-type': 'application/json' })
+      .end(JSON.stringify(result));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  if (!address || typeof address === 'string')
+    throw new Error('Expected fixture port');
+  return {
+    origin: `http://127.0.0.1:${address.port}`,
+    requests,
+    async close() {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+test('uploads, pastes, and drops chat images, with first-use consent and explicit local retention', async ({
+  context,
+  extensionId,
+}) => {
+  const { origin, requests, close } = await imageFixture();
+  try {
+    const page = await openChat(await context.newPage(), extensionId);
+    await grantHost(context, extensionId, `${origin}/*`);
+    const endpoint = `${origin}/v1/chat/completions`;
+    await createProfile(
+      page,
+      endpoint,
+      'openai-chat',
+      'Vision profile',
+      false,
+      true,
+    );
+    const profilePicker = page.getByRole('combobox', {
+      name: 'Active AI profile',
+    });
+    await profilePicker.selectOption({ label: 'Vision profile' });
+    const input = page.getByLabel('Attach an image', { exact: true });
+    await input.setInputFiles(pngFile);
+    await expect(
+      page.getByRole('img', { name: 'Image preview' }),
+    ).toHaveJSProperty('naturalWidth', 1);
+    expect(requests).toHaveLength(0);
+    await sendMessage(page, 'Uploaded image');
+    const dialog = page.getByRole('dialog');
+    await expect(dialog).toContainText(endpoint);
+    await expect(dialog).toContainText('recent text from this conversation');
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    expect(requests).toHaveLength(0);
+    await page.getByRole('button', { name: 'Send', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await expect(
+      page.getByText('Screenshot analyzed.', { exact: true }),
+    ).toBeVisible();
+    expect(requests[0]?.body).toContain(`data:image/png;base64,${pixelPng}`);
+
+    await page.reload();
+    await page
+      .getByRole('button', { name: 'Uploaded image', exact: true })
+      .click();
+    await expect(
+      page.getByText('Image attachment unavailable on this device.'),
+    ).toBeVisible();
+    await profilePicker.selectOption({ label: 'Vision profile' });
+    const message = page.getByRole('textbox', { name: 'Message', exact: true });
+    await message.evaluate((element, base64) => {
+      const bytes = Uint8Array.from(atob(base64), (value) =>
+        value.charCodeAt(0),
+      );
+      const clipboardData = new DataTransfer();
+      clipboardData.items.add(
+        new File([bytes], 'clipboard.png', { type: 'image/png' }),
+      );
+      element.dispatchEvent(
+        new ClipboardEvent('paste', {
+          bubbles: true,
+          cancelable: true,
+          clipboardData,
+        }),
+      );
+    }, pixelPng);
+    await expect(
+      page.getByRole('img', { name: 'Image preview' }),
+    ).toHaveJSProperty('naturalWidth', 1);
+    await sendMessage(page, 'Pasted image');
+    await expect.poll(() => requests.length).toBe(2);
+    await page.getByRole('button', { name: 'Save attachment locally' }).click();
+    await expect(
+      page.getByText('Image attachment saved on this device.'),
+    ).toBeVisible();
+    await page.reload();
+    await page
+      .getByRole('button', { name: 'Uploaded image', exact: true })
+      .click();
+    await expect(
+      page.getByText('Image attachment saved on this device.'),
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Delete local attachment' }).click();
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await expect(
+      page.getByText('Image attachment unavailable on this device.'),
+    ).toHaveCount(2);
+    expect(requests).toHaveLength(2);
+
+    await profilePicker.selectOption({ label: 'Vision profile' });
+    await input.evaluate((element, base64) => {
+      const bytes = Uint8Array.from(atob(base64), (value) =>
+        value.charCodeAt(0),
+      );
+      const dataTransfer = new DataTransfer();
+      dataTransfer.items.add(
+        new File([bytes], 'dropped.png', { type: 'image/png' }),
+      );
+      element.dispatchEvent(
+        new DragEvent('drop', {
+          bubbles: true,
+          cancelable: true,
+          dataTransfer,
+        }),
+      );
+    }, pixelPng);
+    await expect(
+      page.getByRole('img', { name: 'Image preview' }),
+    ).toHaveJSProperty('naturalWidth', 1);
+    await sendMessage(page, 'Dropped image');
+    await expect.poll(() => requests.length).toBe(3);
+    expect(requests.map(({ body }) => body)).toEqual(
+      requests.map(() => expect.stringContaining(pixelPng)),
+    );
+    expect(
+      requests[2]?.body.match(new RegExp('data:image/png;base64,', 'g')),
+    ).toHaveLength(1);
+  } finally {
+    await close();
+  }
+});
+
+test('generates, previews, saves, exports, deletes and cancels Images cards through the built extension', async ({
+  context,
+  extensionId,
+}) => {
+  const { origin, requests, close } = await imageFixture();
+  try {
+    const page = await context.newPage();
+    await page.goto(`chrome-extension://${extensionId}/manager.html`);
+    await page.getByLabel(/语言|Language/).selectOption('en');
+    const { projectId } = await rpc(page, {
+      type: 'add-project',
+      url: 'https://github.com/local/card-project',
+    });
+    await rpc(page, {
+      type: 'save-record',
+      projectId,
+      expectedRevision: 0,
+      fields: {
+        note: 'Card fixture note',
+        explanation: 'Do not share explanation',
+        tags: ['private-tag'],
+      },
+    });
+    await page.goto(
+      `chrome-extension://${extensionId}/ai.html?visual=${projectId}`,
+    );
+    await grantHost(context, extensionId, `${origin}/*`);
+    const heading = page.getByRole('heading', { name: 'Project visual cards' });
+    await expect(heading).toBeVisible();
+    await createProfile(
+      page,
+      `${origin}/v1/images`,
+      'openai-images',
+      'Images profile',
+    );
+    await page.getByRole('checkbox', { name: 'Note', exact: true }).check();
+    await expect(
+      page.getByText('Card fixture note', { exact: true }),
+    ).toBeVisible();
+    await expect(
+      page.getByText('Do not share explanation', { exact: true }),
+    ).toHaveCount(0);
+    const generate = page.getByRole('button', { name: 'Generate card' });
+    const dialog = page.getByRole('dialog');
+    await generate.click();
+    await expect(dialog).toContainText(`${origin}/v1/images/generations`);
+    expect(requests).toHaveLength(0);
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    const preview = page.getByRole('region', {
+      name: 'Unsaved visual card preview',
+    });
+    await expect(preview.getByRole('img')).toHaveJSProperty('naturalWidth', 1);
+    const saved = page.getByRole('region', {
+      name: 'Saved visual card',
+      exact: true,
+    });
+    await expect(saved).toHaveCount(0);
+    expect(requests[0]?.body).toContain('Card fixture note');
+    expect(requests[0]?.body).not.toMatch(
+      /Do not share explanation|private-tag|card-project/,
+    );
+    await page.getByRole('button', { name: 'Save card to project' }).click();
+    await expect(saved.getByRole('img')).toHaveJSProperty('naturalWidth', 1);
+    await page.reload();
+    await expect(saved.getByRole('img')).toHaveJSProperty('naturalWidth', 1);
+    const downloadPromise = page.waitForEvent('download');
+    await saved.getByRole('link', { name: 'Export image' }).click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe('project-visual-card.png');
+    expect(await readFile(await download.path())).toEqual(pngFile.buffer);
+    expect(requests).toHaveLength(1);
+    await saved.getByRole('button', { name: 'Delete saved card' }).click();
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await expect(saved).toHaveCount(0);
+
+    await page
+      .getByRole('combobox', { name: 'Active AI profile' })
+      .selectOption({ label: 'Images profile' });
+    await page.getByLabel('Image operation').selectOption('edit');
+    const edit = page.getByRole('button', { name: 'Edit an image' });
+    const instruction = page.getByLabel('Editing instructions');
+    await instruction.fill('Improve contrast');
+    await expect(edit).toBeDisabled();
+    await page
+      .getByLabel('Attach an image', { exact: true })
+      .setInputFiles(pngFile);
+    await edit.click();
+    await expect(dialog).toContainText(`${origin}/v1/images/edits`);
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await expect(preview.getByRole('img')).toHaveJSProperty('naturalWidth', 1);
+    expect(requests[1]?.contentType).toMatch(/^multipart\/form-data/);
+    expect(requests[1]?.body).toContain('Improve contrast');
+    expect(requests[1]?.body).toContain(pngFile.buffer.toString('latin1'));
+    await page.getByRole('button', { name: 'Discard preview' }).click();
+    await instruction.fill('Cancel the edit');
+    await edit.click();
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await expect.poll(() => requests.length).toBe(3);
+    await page.getByRole('button', { name: 'Cancel request' }).click();
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Cancelled' }),
+    ).toBeVisible();
+    await expect(preview).toHaveCount(0);
+    await expect(saved).toHaveCount(0);
+  } finally {
+    await close();
   }
 });

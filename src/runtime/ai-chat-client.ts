@@ -48,6 +48,26 @@ export function createAiChatClient(
     conversation: (conversationId) =>
       call({ type: 'ai-conversation', conversationId }),
     send: (input) => call({ type: 'ai-send', input }),
+    visualCardFields: (projectId) =>
+      call({ type: 'ai-visual-fields', projectId }),
+    requestVisualCard: (input) => call({ type: 'ai-visual-request', input }),
+    async cancelVisualCard(requestId) {
+      await call({ type: 'ai-visual-cancel', requestId });
+    },
+    visualCard: (projectId) => call({ type: 'ai-visual-card', projectId }),
+    saveVisualCard: (projectId, image, expectedRevision) =>
+      call({ type: 'ai-visual-save', projectId, image, expectedRevision }),
+    async deleteVisualCard(projectId, expectedRevision) {
+      await call({ type: 'ai-visual-delete', projectId, expectedRevision });
+    },
+    chatImage: (conversationId, turnId) =>
+      call({ type: 'ai-chat-image', conversationId, turnId }),
+    async saveChatImage(conversationId, turnId, image) {
+      await call({ type: 'ai-chat-image-save', conversationId, turnId, image });
+    },
+    async deleteChatImage(conversationId, turnId) {
+      await call({ type: 'ai-chat-image-delete', conversationId, turnId });
+    },
     async cancel(conversationId, turnId) {
       await call({ type: 'ai-cancel', conversationId, turnId });
     },

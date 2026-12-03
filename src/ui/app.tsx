@@ -966,6 +966,18 @@ export function Manager() {
                   !visibleProjects.some((item) => item.id === project.id) && (
                     <Notice>{t.hiddenSelectedProject}</Notice>
                   )}
+                {project && (
+                  <div className="sm-button-row sm-ai-mode">
+                    <a
+                      className="sm-button sm-button-secondary"
+                      href={`ai.html?visual=${encodeURIComponent(project.id)}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {t.aiVisualOpenProject}
+                    </a>
+                  </div>
+                )}
                 {project ? (
                   <ProjectEditor
                     key={project.id}

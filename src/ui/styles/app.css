@@ -317,6 +317,30 @@
   .sm-ai-full {
     grid-column: 1 / -1;
   }
+  .sm-ai-mode {
+    margin-bottom: 1rem;
+  }
+  .sm-ai-mode [aria-pressed='true'] {
+    border-color: var(--sm-accent);
+  }
+  .sm-ai-image-picker,
+  .sm-ai-image-drop {
+    display: grid;
+    gap: 0.5rem;
+    min-width: 0;
+  }
+  .sm-ai-image-drop {
+    padding: 0.65rem;
+    border: 1px dashed var(--sm-border);
+    border-radius: var(--sm-radius-sm);
+  }
+  .sm-ai-image {
+    display: block;
+    max-width: 100%;
+    max-height: 22rem;
+    object-fit: contain;
+    object-position: left;
+  }
   .sm-ai-check {
     display: flex;
     align-items: flex-start;

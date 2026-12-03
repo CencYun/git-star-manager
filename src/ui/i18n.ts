@@ -184,7 +184,7 @@ export const en = {
   disconnect: 'Disconnect',
   deleteAccountData: 'Delete local account data',
   deleteAccountDataConfirm:
-    'Delete this account’s local Star projects and management records? Disconnecting alone keeps them. If Gist sync includes this account, the removal will sync to other devices.',
+    'Delete this account’s local Star projects, management records, and visual cards? Disconnecting alone keeps them. If Gist sync includes this account, the removal will sync to other devices.',
   accountSyncComplete: 'Complete',
   accountSyncIncomplete: 'Result may be incomplete',
   accountSyncError: 'Sync failed; last successful data is retained',
@@ -415,7 +415,8 @@ export const en = {
     'Gist backup exceeds the 9 MiB file limit; select fewer scopes.',
   gistNotFound: 'The selected Gist or backup file was not found.',
   aiChatTitle: 'AI chat',
-  aiIntro: 'Search local Stars or get advice on organizing projects.',
+  aiIntro:
+    'Search local Stars, discuss screenshots, or create project visual cards.',
   aiSidebar: 'Profiles and local history',
   aiProfiles: 'AI profiles',
   aiActiveProfile: 'Active AI profile',
@@ -434,6 +435,70 @@ export const en = {
   aiOpenAiChat: 'OpenAI Chat',
   aiOpenAiResponses: 'OpenAI Responses',
   aiAnthropicMessages: 'Anthropic Messages',
+  aiOpenAiImages: 'OpenAI Images',
+  aiImagesEndpointHelp:
+    'Enter the Images API base address ending in /images. Generation and editing use the /generations and /edits paths.',
+  aiImageCapability: 'This model accepts images in chat',
+  aiImageAttach: 'Attach an image',
+  aiImageAttachHelp:
+    'Choose one PNG, JPEG, or WebP up to 3 MiB, or paste or drop it here.',
+  aiImageChatHelp:
+    'Image analysis gives advice. Remove the image to use project actions.',
+  aiImageActionHelp: 'Choose plain chat to attach an image.',
+  aiImageProfileHelp:
+    'Select a chat profile that declares image support to attach an image.',
+  aiImageConsent:
+    'Send this image, your message, and recent text from this conversation with this profile to the following third-party service? Check the image for private information before continuing.',
+  aiImageUnavailable: 'Image attachment unavailable on this device.',
+  aiImageWorkingCopy:
+    'Save this attachment to keep it after switching conversations or sending another image.',
+  aiImageSaved: 'Image attachment saved on this device.',
+  aiImageSave: 'Save attachment locally',
+  aiImageDelete: 'Delete local attachment',
+  aiImageDeleteConfirm: 'Delete the local image and keep the conversation?',
+  aiImagePreview: 'Image preview',
+  aiImageRemove: 'Remove selected image',
+  aiImageExport: 'Export image',
+  aiImageConsentError: 'Confirm the image and service before sending.',
+  aiImageInvalidError: 'Choose a valid PNG, JPEG, or WebP image.',
+  aiImageSizeError: 'Choose an image no larger than 3 MiB.',
+  aiImageEndpointError: 'Enter an Images API base address ending in /images.',
+  aiImageQuotaError:
+    'Storage is full. Remove local images and try saving again.',
+  aiVisualTitle: 'Project visual cards',
+  aiVisualOpen: 'Visual cards',
+  aiVisualOpenProject: 'Open project visual cards',
+  aiVisualChat: 'Chat',
+  aiVisualChooseProfile:
+    'Select an OpenAI Images profile to generate or edit a card.',
+  aiVisualChooseProject: 'Choose a project',
+  aiVisualNoProjects: 'Add a project in the manager to create a visual card.',
+  aiVisualOperation: 'Image operation',
+  aiVisualGenerate: 'Generate card',
+  aiVisualEdit: 'Edit an image',
+  aiVisualFields: 'Project fields to send',
+  aiVisualEmptyField: 'Empty',
+  aiVisualInstruction: 'Editing instructions',
+  aiVisualConsent: 'Send the selected content to this third-party service?',
+  aiVisualPreview: 'Unsaved visual card preview',
+  aiVisualStored: 'Saved visual card',
+  aiVisualSave: 'Save card to project',
+  aiVisualDiscard: 'Discard preview',
+  aiVisualDelete: 'Delete saved card',
+  aiVisualMergeHelp:
+    'The source visual card moves to the matched project when it has no card. If both have a card, the matched project keeps its card. Export the source card first if you want to keep a copy.',
+  aiVisualDeleteConfirm:
+    'Remove the card from the project and delete its local image?',
+  aiVisualReplaceConfirm:
+    'Replace the currently saved visual card and delete its previous image?',
+  aiVisualRequestConflict:
+    'The profile or project record changed. Review the displayed target and fields, then try again.',
+  aiVisualSaveConflict:
+    'The saved card changed in another tab. Review the current card before trying again.',
+  aiVisualInterrupted:
+    'The image request was interrupted. Start a new request to try again.',
+  aiVisualSavedNotice: 'Visual card saved to the project on this device.',
+  aiVisualDeletedNotice: 'Visual card and its local image deleted.',
   aiEndpoint: 'API endpoint',
   aiEndpointHelp:
     'Enter the full POST endpoint for this protocol. Put the API key in its own field.',
@@ -592,7 +657,7 @@ export const en = {
   aiTruncatedError:
     'The stream ended before the protocol reported completion. Check the connection or try non-streaming mode.',
   aiCapabilityError:
-    'Check the endpoint, model ID, and protocol. Verify that the model supports the selected action and streaming mode.',
+    'Check the endpoint, model ID, and protocol. Verify that the model supports the selected action, image input, and streaming mode.',
   aiTimeoutError:
     'The model did not respond in time. Check the endpoint and service load, then try again.',
   aiIncompleteError:
@@ -790,7 +855,7 @@ const zh: Record<keyof typeof en, string> = {
   disconnect: '断开连接',
   deleteAccountData: '删除该账号本地数据',
   deleteAccountDataConfirm:
-    '确定删除该账号的本地 Star 项目和管理记录？仅断开连接会保留记录。如果 Gist 同步包含此账号，删除会同步到其他设备。',
+    '确定删除该账号的本地 Star 项目、管理记录和视觉卡片？仅断开连接会保留记录。如果 Gist 同步包含此账号，删除会同步到其他设备。',
   accountSyncComplete: '已完成',
   accountSyncIncomplete: '结果可能不完整',
   accountSyncError: '同步失败，已保留最后成功数据',
@@ -1008,7 +1073,7 @@ const zh: Record<keyof typeof en, string> = {
   gistTooLarge: 'Gist 备份超过 9 MiB 文件限制；请减少备份范围。',
   gistNotFound: '找不到所选 Gist 或备份文件。',
   aiChatTitle: 'AI 对话',
-  aiIntro: '检索本地 Star 或获取项目整理建议。',
+  aiIntro: '检索本地 Star、分析截图或制作项目视觉卡片。',
   aiSidebar: '配置和本地历史',
   aiProfiles: 'AI 配置',
   aiActiveProfile: '当前 AI 配置',
@@ -1026,6 +1091,62 @@ const zh: Record<keyof typeof en, string> = {
   aiOpenAiChat: 'OpenAI Chat',
   aiOpenAiResponses: 'OpenAI Responses',
   aiAnthropicMessages: 'Anthropic Messages',
+  aiOpenAiImages: 'OpenAI Images',
+  aiImagesEndpointHelp:
+    '填写以 /images 结尾的 Images API 基础地址。生成和编辑分别使用 /generations 和 /edits 路径。',
+  aiImageCapability: '此聊天模型支持图片输入',
+  aiImageAttach: '添加图片',
+  aiImageAttachHelp:
+    '选择、粘贴或拖入一张不超过 3 MiB 的 PNG、JPEG 或 WebP 图片。',
+  aiImageChatHelp: '图片分析会给出建议。移除图片后可使用项目操作。',
+  aiImageActionHelp: '切换到普通聊天后即可添加图片。',
+  aiImageProfileHelp: '请选择声明支持图片输入的聊天配置。',
+  aiImageConsent:
+    '是否将此图片、本轮消息以及此配置在当前对话中的近期文本发送给以下第三方服务？继续前请检查图片是否包含私密信息。',
+  aiImageUnavailable: '此设备上的图片附件不可用。',
+  aiImageWorkingCopy: '切换对话或发送下一张图片前可保存此附件，以便日后查看。',
+  aiImageSaved: '图片附件已保存在此设备。',
+  aiImageSave: '保存附件到本地',
+  aiImageDelete: '删除本地附件',
+  aiImageDeleteConfirm: '删除本地图片并保留对话？',
+  aiImagePreview: '图片预览',
+  aiImageRemove: '移除选中的图片',
+  aiImageExport: '导出图片',
+  aiImageConsentError: '请在发送前确认图片和接收服务。',
+  aiImageInvalidError: '请选择有效的 PNG、JPEG 或 WebP 图片。',
+  aiImageSizeError: '请选择不超过 3 MiB 的图片。',
+  aiImageEndpointError: '请输入以 /images 结尾的 Images API 基础地址。',
+  aiImageQuotaError: '本地存储空间不足。请清理本地图片后重试保存。',
+  aiVisualTitle: '项目视觉卡片',
+  aiVisualOpen: '视觉卡片',
+  aiVisualOpenProject: '打开项目视觉卡片',
+  aiVisualChat: '聊天',
+  aiVisualChooseProfile: '选择一个 OpenAI Images 配置来生成或编辑卡片。',
+  aiVisualChooseProject: '选择项目',
+  aiVisualNoProjects: '在管理页添加项目后即可制作视觉卡片。',
+  aiVisualOperation: '图片操作',
+  aiVisualGenerate: '生成卡片',
+  aiVisualEdit: '编辑图片',
+  aiVisualFields: '要发送的项目字段',
+  aiVisualEmptyField: '空',
+  aiVisualInstruction: '编辑指令',
+  aiVisualConsent: '是否将选定的内容发送给此第三方服务？',
+  aiVisualPreview: '未保存的视觉卡片预览',
+  aiVisualStored: '已保存的视觉卡片',
+  aiVisualSave: '将卡片保存到项目',
+  aiVisualDiscard: '丢弃预览',
+  aiVisualDelete: '删除已保存的卡片',
+  aiVisualMergeHelp:
+    '目标项目没有卡片时，来源项目的卡片会随合并迁移。两边都有卡片时，合并后保留目标项目的卡片。如需保留来源卡片，请先导出。',
+  aiVisualDeleteConfirm: '从项目中移除卡片并删除本地图片？',
+  aiVisualReplaceConfirm: '替换已保存的视觉卡片并删除原图片？',
+  aiVisualRequestConflict:
+    '配置或项目管理记录已更新。请核对所示目标和字段后重试。',
+  aiVisualSaveConflict:
+    '已保存的卡片在另一个标签页发生了变化。请查看当前卡片后重试。',
+  aiVisualInterrupted: '图片请求已中断。可以发起新请求重试。',
+  aiVisualSavedNotice: '视觉卡片已在此设备保存并关联项目。',
+  aiVisualDeletedNotice: '已删除视觉卡片及其本地图片。',
   aiEndpoint: 'API 地址',
   aiEndpointHelp: '填写此协议的完整 POST 地址。API Key 请填入专用字段。',
   aiHttpWarning: '我了解 HTTP 不加密，并信任此本地或内网地址。',
@@ -1175,7 +1296,8 @@ const zh: Record<keyof typeof en, string> = {
   aiProviderError: '模型服务报告失败。请检查服务状态和配置后重试。',
   aiPermissionError: '请允许扩展访问所示目标后重试。',
   aiUnauthorizedError: '服务拒绝认证。请检查 API Key 及其模型权限。',
-  aiInvalidResponseError: '响应格式与所选协议不符。请检查地址和流式设置。',
+  aiInvalidResponseError:
+    '响应格式与所选协议不符。请检查地址、模型与协议设置。',
   aiNetworkError: '无法连接模型服务。请检查地址、证书及网络连接。',
   aiRateLimitError: '模型服务繁忙或已达配额。请检查配额或稍后重试。',
   aiConflictError: '配置或会话已在其他标签页更新。请核对所示目标后重试。',
@@ -1242,6 +1364,7 @@ export const aiProtocolKeys = {
   'openai-chat': 'aiOpenAiChat',
   'openai-responses': 'aiOpenAiResponses',
   'anthropic-messages': 'aiAnthropicMessages',
+  'openai-images': 'aiOpenAiImages',
 } as const satisfies Record<AiProtocol, TranslationKey>;
 
 const aiErrorKeys = new Map<string, TranslationKey>([
@@ -1255,6 +1378,11 @@ const aiErrorKeys = new Map<string, TranslationKey>([
   ['ai-redirect', 'aiRedirectError'],
   ['ai-stream-truncated', 'aiTruncatedError'],
   ['ai-capability', 'aiCapabilityError'],
+  ['ai-image-consent', 'aiImageConsentError'],
+  ['ai-image-invalid', 'aiImageInvalidError'],
+  ['ai-image-size', 'aiImageSizeError'],
+  ['ai-image-endpoint', 'aiImageEndpointError'],
+  ['ai-image-quota', 'aiImageQuotaError'],
   ['ai-tool-required', 'aiToolRequired'],
   ['ai-tool-invalid', 'aiToolInvalid'],
   ['forbidden', 'aiToolForbidden'],

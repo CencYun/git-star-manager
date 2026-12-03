@@ -8,6 +8,11 @@ import {
 } from './backup';
 import { aiStores, createAiChat, type AiDependencies } from './ai-chat';
 import { aiBatchStore } from './ai-batch';
+import {
+  aiMediaStore,
+  visualCardKey,
+  type AiVisualCard,
+} from './ai-visual-types';
 import { localSearchQuerySchema, searchSnapshot } from './local-search';
 import type {
   AccountSyncError,
@@ -157,7 +162,7 @@ async function loadSyncSchedule(tx: IDBTransaction): Promise<SyncSchedule> {
 
 function openDatabase(name: string): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name, 6);
+    const request = indexedDB.open(name, 7);
     request.onupgradeneeded = (event) => {
       const db = request.result;
       if (event.oldVersion === 0) {
@@ -175,6 +180,8 @@ function openDatabase(name: string): Promise<IDBDatabase> {
           db.createObjectStore(store, { keyPath: 'id' });
       if (event.oldVersion < 6)
         db.createObjectStore(aiBatchStore, { keyPath: 'id' });
+      if (event.oldVersion < 7)
+        db.createObjectStore(aiMediaStore, { keyPath: 'id' });
       const tx = request.transaction;
       if (!tx) throw new ApplicationError('storage');
       const repositories = tx.objectStore('repositories');
@@ -801,7 +808,15 @@ export function createApplication(
     const complete = new Promise<void>((resolve, reject) => {
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(new ApplicationError('storage'));
-      tx.onabort = () => reject(new ApplicationError('storage'));
+      tx.onabort = () =>
+        reject(
+          new ApplicationError(
+            stores.includes(aiMediaStore) &&
+              tx.error?.name === 'QuotaExceededError'
+              ? 'ai-image-quota'
+              : 'storage',
+          ),
+        );
     });
     try {
       const value = await work(tx);
@@ -819,6 +834,12 @@ export function createApplication(
         /* A failed request may already have aborted it. */
       }
       await complete.catch(() => undefined);
+      if (
+        stores.includes(aiMediaStore) &&
+        error instanceof DOMException &&
+        error.name === 'QuotaExceededError'
+      )
+        throw new ApplicationError('ai-image-quota');
       throw error;
     }
   }
@@ -1857,7 +1878,14 @@ export function createApplication(
     validateIdentifier(accountId);
     stopSync(accountId);
     await transaction(
-      [...projectStores, 'accounts', 'syncs', 'settings', gistSyncStore],
+      [
+        ...projectStores,
+        'accounts',
+        'syncs',
+        'settings',
+        gistSyncStore,
+        aiMediaStore,
+      ],
       'readwrite',
       async (tx) => {
         const account = await result<PlatformAccount | undefined>(
@@ -1877,8 +1905,10 @@ export function createApplication(
             .map(({ id }) => id),
         );
         await gistSync.recordDeletions(tx, removed);
-        for (const id of removed)
+        for (const id of removed) {
           for (const store of projectStores) tx.objectStore(store).delete(id);
+          await result(tx.objectStore(aiMediaStore).delete(visualCardKey(id)));
+        }
         const syncs = tx.objectStore('syncs');
         const current =
           (await result<StoredSyncState | undefined>(syncs.get(accountId))) ??
@@ -1910,7 +1940,7 @@ export function createApplication(
     validateIdentifier(accountId);
     if (targetProjectId !== undefined) validateIdentifier(targetProjectId);
     return transaction(
-      [...projectStores, 'accounts'],
+      [...projectStores, 'accounts', aiMediaStore],
       'readwrite',
       async (tx) => {
         const source = await loadProject(tx, projectId);
@@ -2029,6 +2059,15 @@ export function createApplication(
         );
         tx.objectStore('projects').delete(projectId);
         tx.objectStore('records').delete(projectId);
+        const media = tx.objectStore(aiMediaStore);
+        const sourceKey = visualCardKey(projectId);
+        const targetKey = visualCardKey(target.id);
+        const card = await result<(AiVisualCard & { id: string }) | undefined>(
+          media.get(sourceKey),
+        );
+        if (card && (await result(media.getKey(targetKey))) === undefined)
+          await result(media.add({ ...card, id: targetKey }), 'ai-image-quota');
+        await result(media.delete(sourceKey));
         return loadProject(tx, target.id);
       },
     );
@@ -2038,7 +2077,13 @@ export function createApplication(
     {
       transaction: (mode, work) =>
         transaction(
-          [...projectStores, 'accounts', 'settings', gistSyncStore],
+          [
+            ...projectStores,
+            'accounts',
+            'settings',
+            gistSyncStore,
+            aiMediaStore,
+          ],
           mode,
           work,
           false,
@@ -2046,9 +2091,13 @@ export function createApplication(
       snapshot: readBackupSelection,
       async apply(tx, previous, metadata, values) {
         if (!values.present) {
-          if (previous)
+          if (previous) {
             for (const store of projectStores)
               await result(tx.objectStore(store).delete(previous.id));
+            await result(
+              tx.objectStore(aiMediaStore).delete(visualCardKey(previous.id)),
+            );
+          }
           return null;
         }
         const { note, explanation, tags } = values;

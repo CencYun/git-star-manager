@@ -1,0 +1,427 @@
+import { useEffect, useState, type FormEvent } from 'react';
+import type { AiProfile } from '../application/ai-chat-types';
+import type { AiImage } from '../application/ai-image';
+import type { AiProjectRef } from '../application/ai-tools';
+import {
+  aiImagesEndpoint,
+  aiVisualFields,
+  type AiVisualCard,
+  type AiVisualFields,
+  type AiVisualImage,
+  type AiVisualOutcome,
+  type AiVisualRequest,
+} from '../application/ai-visual-types';
+import { applicationClient } from '../runtime/client';
+import {
+  AiImageExport,
+  AiImagePicker,
+  AiImagePreview,
+  validateImagePreview,
+} from './ai-image-picker';
+import { useConfirmation } from './confirmation';
+import { aiErrorKey, type TranslationKey } from './i18n';
+import { Button, Loading, Notice } from './primitives';
+import { useUI } from './provider';
+
+const chat = applicationClient.aiChat;
+
+export function AiVisualCards({
+  profile,
+  projects,
+  initialProject,
+  disabled,
+  onBusy,
+}: {
+  profile?: AiProfile;
+  projects?: AiProjectRef[];
+  initialProject: string;
+  disabled: boolean;
+  onBusy(busy: boolean): void;
+}) {
+  const { t } = useUI();
+  const { confirm, confirmation } = useConfirmation();
+  const [chosenProject, setChosenProject] = useState(initialProject);
+  const projectId = projects?.some(({ id }) => id === chosenProject)
+    ? chosenProject
+    : '';
+  const [operation, setOperation] =
+    useState<AiVisualRequest['kind']>('generate');
+  const [data, setData] = useState<{
+    projectId: string;
+    fields: AiVisualFields;
+    card: AiVisualCard | null;
+  } | null>(null);
+  const [version, setVersion] = useState(0);
+  const [fields, setFields] = useState<(typeof aiVisualFields)[number][]>([]);
+  const [instruction, setInstruction] = useState('');
+  const [source, setSource] = useState<AiImage | null>(null);
+  const [reading, setReading] = useState(false);
+  const [preview, setPreview] = useState<AiVisualImage | null>(null);
+  const [working, setWorking] = useState(false);
+  const [running, setRunning] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<AiVisualOutcome['status'] | null>(
+    null,
+  );
+  const [error, setError] = useState<TranslationKey | null>(null);
+  const [notice, setNotice] = useState<TranslationKey | null>(null);
+  const selected = data?.projectId === projectId ? data : null;
+  const locked = disabled || working || Boolean(running);
+  const endpoint = profile && aiImagesEndpoint(profile.endpoint, operation);
+  const requestReady =
+    operation === 'generate' ? fields.length > 0 : source && instruction.trim();
+
+  useEffect(() => {
+    if (!projectId) return;
+    let live = true;
+    void Promise.all([
+      chat.visualCardFields(projectId),
+      chat.visualCard(projectId),
+    ]).then(
+      ([fields, card]) => {
+        if (live) setData({ projectId, fields, card });
+      },
+      (cause: unknown) => {
+        if (live) setError(aiErrorKey(cause));
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [projectId, version]);
+
+  async function chooseProject(id: string) {
+    if (
+      (preview || source || instruction.trim()) &&
+      !(await confirm(t.aiDiscardDraft))
+    )
+      return;
+    setChosenProject(id);
+    setData(null);
+    setFields([]);
+    setPreview(null);
+    setSource(null);
+    setInstruction('');
+    setOutcome(null);
+    setNotice(null);
+    setError(null);
+  }
+
+  async function request(event: FormEvent) {
+    event.preventDefault();
+    if (
+      locked ||
+      reading ||
+      !selected ||
+      !profile ||
+      !endpoint ||
+      !requestReady ||
+      preview
+    )
+      return;
+    const requestId = crypto.randomUUID();
+    const base = {
+      requestId,
+      profileId: profile.id,
+      profileRevision: profile.revision,
+      projectId,
+    };
+    const input =
+      operation === 'generate'
+        ? ({
+            ...base,
+            kind: operation,
+            fields,
+            revision: selected.fields.revision,
+          } as const)
+        : source &&
+          ({ ...base, kind: operation, image: source, instruction } as const);
+    if (!input) return;
+    const scope =
+      operation === 'generate'
+        ? fields.map((field) => t[field]).join(', ')
+        : `${t.aiImageAttach} · ${t.aiVisualInstruction}`;
+    if (
+      !(await confirm(
+        `${t.aiVisualConsent} ${profile.name} · ${profile.model} · ${endpoint}\n${scope}`,
+      ))
+    )
+      return;
+    setRunning(requestId);
+    onBusy(true);
+    setError(null);
+    setNotice(null);
+    setOutcome(null);
+    try {
+      const result = await chat.requestVisualCard(input);
+      if (result.status === 'succeeded') {
+        await validateImagePreview(result.image);
+        setPreview(result.image);
+      }
+      if (result.status === 'failed') {
+        setError(
+          result.error === 'conflict'
+            ? 'aiVisualRequestConflict'
+            : aiErrorKey(new Error(result.error)),
+        );
+        if (result.error === 'conflict') {
+          setData(null);
+          setVersion((value) => value + 1);
+        }
+      }
+      setOutcome(result.status);
+    } catch (cause) {
+      setError(aiErrorKey(cause));
+    } finally {
+      setRunning(null);
+      onBusy(false);
+    }
+  }
+
+  async function changeCard(image: AiVisualImage | null) {
+    if (!selected || locked) return;
+    if (!image && !(await confirm(t.aiVisualDeleteConfirm))) return;
+    if (image && selected.card && !(await confirm(t.aiVisualReplaceConfirm)))
+      return;
+    setWorking(true);
+    onBusy(true);
+    setNotice(null);
+    setError(null);
+    try {
+      const revision = selected.card?.revision ?? null;
+      let card: AiVisualCard | null = null;
+      if (image) card = await chat.saveVisualCard(projectId, image, revision);
+      else if (revision) await chat.deleteVisualCard(projectId, revision);
+      setData({ ...selected, card });
+      if (image) setPreview(null);
+      setNotice(image ? 'aiVisualSavedNotice' : 'aiVisualDeletedNotice');
+    } catch (cause) {
+      if (cause instanceof Error && cause.message === 'conflict') {
+        setError('aiVisualSaveConflict');
+        setData(null);
+        setVersion((value) => value + 1);
+      } else setError(aiErrorKey(cause));
+    } finally {
+      setWorking(false);
+      onBusy(false);
+    }
+  }
+
+  return (
+    <section className="sm-ai-panel" aria-labelledby="ai-visual-title">
+      <h2 id="ai-visual-title">{t.aiVisualTitle}</h2>
+      {confirmation}
+      {error && <Notice danger>{t[error]}</Notice>}
+      {notice && <Notice>{t[notice]}</Notice>}
+      {!projects ? (
+        <Loading />
+      ) : (
+        projects.length === 0 && (
+          <p className="sm-help">{t.aiVisualNoProjects}</p>
+        )
+      )}
+      <label className="sm-field">
+        {t.aiVisualChooseProject}
+        <select
+          value={projectId}
+          disabled={locked || reading || !projects?.length}
+          onChange={(event) => void chooseProject(event.target.value)}
+        >
+          <option value="">{t.aiVisualChooseProject}</option>
+          {projects?.map((project) => (
+            <option key={project.id} value={project.id}>
+              {project.path} · {t[project.platform]} ·{' '}
+              {project.scope.kind !== 'unclaimed'
+                ? project.scope.login
+                : t.unclaimed}
+            </option>
+          ))}
+        </select>
+      </label>
+      {projectId && !selected && !error && <Loading />}
+      {selected?.card && (
+        <section className="sm-ai-turn" aria-label={t.aiVisualStored}>
+          <h3>{t.aiVisualStored}</h3>
+          <AiImagePreview image={selected.card.image} />
+          <div className="sm-button-row">
+            <AiImageExport
+              image={selected.card.image}
+              file="project-visual-card"
+            />
+            <Button
+              variant="danger"
+              disabled={locked}
+              onClick={() => void changeCard(null)}
+            >
+              {t.aiVisualDelete}
+            </Button>
+          </div>
+        </section>
+      )}
+      {preview && (
+        <section className="sm-ai-turn" aria-label={t.aiVisualPreview}>
+          <h3>{t.aiVisualPreview}</h3>
+          <AiImagePreview image={preview} />
+          <div className="sm-button-row">
+            <Button
+              variant="primary"
+              disabled={!selected || locked}
+              onClick={() => void changeCard(preview)}
+            >
+              {t.aiVisualSave}
+            </Button>
+            <Button
+              disabled={locked}
+              onClick={() => {
+                setPreview(null);
+                setOutcome(null);
+                setError(null);
+              }}
+            >
+              {t.aiVisualDiscard}
+            </Button>
+          </div>
+        </section>
+      )}
+      {selected && !profile && (
+        <p className="sm-help">{t.aiVisualChooseProfile}</p>
+      )}
+      {selected && profile && (
+        <form className="sm-ai-stack" onSubmit={(event) => void request(event)}>
+          <fieldset
+            className="sm-ai-stack"
+            disabled={locked || Boolean(preview)}
+          >
+            <label className="sm-field">
+              {t.aiVisualOperation}
+              <select
+                disabled={reading}
+                value={operation}
+                onChange={(event) =>
+                  setOperation(
+                    event.target.value === 'edit' ? 'edit' : 'generate',
+                  )
+                }
+              >
+                <option value="generate">{t.aiVisualGenerate}</option>
+                <option value="edit">{t.aiVisualEdit}</option>
+              </select>
+            </label>
+            <section
+              className="sm-ai-request-target"
+              aria-labelledby="ai-visual-target"
+            >
+              <h3 id="ai-visual-target">{t.aiRequestTarget}</h3>
+              <div className="sm-ai-target">
+                <strong>{profile.name}</strong>
+                <span>
+                  {t.aiOpenAiImages} · {profile.model}
+                </span>
+                <code>{endpoint}</code>
+              </div>
+              <p className="sm-help">
+                {profile.endpoint.startsWith('http:')
+                  ? t.aiHttpTarget
+                  : t.aiPrivacy}
+              </p>
+            </section>
+            {operation === 'generate' ? (
+              <fieldset className="sm-ai-turn">
+                <legend>{t.aiVisualFields}</legend>
+                {aiVisualFields.map((field) => {
+                  const value = selected.fields[field];
+                  const checked = fields.includes(field);
+                  return (
+                    <div key={field}>
+                      <label className="sm-ai-check">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setFields(
+                              checked
+                                ? fields.filter((item) => item !== field)
+                                : [...fields, field],
+                            )
+                          }
+                        />
+                        {t[field]}
+                      </label>
+                      {checked && (
+                        <p className="sm-ai-text sm-help">
+                          {(Array.isArray(value) ? value.join(', ') : value) ||
+                            t.aiVisualEmptyField}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })}
+              </fieldset>
+            ) : (
+              <AiImagePicker
+                image={source}
+                onChange={setSource}
+                onReadingChange={(busy) => {
+                  setReading(busy);
+                  onBusy(busy);
+                }}
+                disabled={locked || Boolean(preview)}
+              >
+                <label className="sm-field">
+                  {t.aiVisualInstruction}
+                  <textarea
+                    rows={3}
+                    maxLength={4000}
+                    value={instruction}
+                    onChange={(event) => setInstruction(event.target.value)}
+                  />
+                </label>
+              </AiImagePicker>
+            )}
+            <div>
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={reading || !requestReady}
+              >
+                {operation === 'generate' ? t.aiVisualGenerate : t.aiVisualEdit}
+              </Button>
+            </div>
+          </fieldset>
+          {running && (
+            <div className="sm-button-row">
+              <span role="status">{t.aiRunning}</span>
+              <Button
+                onClick={() =>
+                  void chat
+                    .cancelVisualCard(running)
+                    .catch((cause: unknown) => setError(aiErrorKey(cause)))
+                }
+              >
+                {t.aiCancelRequest}
+              </Button>
+            </div>
+          )}
+          {error === 'aiPermissionError' && (
+            <div>
+              <Button
+                disabled={locked}
+                onClick={() =>
+                  void chat.grantAccess(profile.endpoint).then(
+                    () => setError(null),
+                    (cause: unknown) => setError(aiErrorKey(cause)),
+                  )
+                }
+              >
+                {t.aiGrantAccess}
+              </Button>
+            </div>
+          )}
+          {outcome === 'cancelled' && <Notice>{t.aiCancelled}</Notice>}
+          {outcome === 'interrupted' && (
+            <Notice danger>{t.aiVisualInterrupted}</Notice>
+          )}
+        </form>
+      )}
+    </section>
+  );
+}

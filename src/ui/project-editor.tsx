@@ -252,7 +252,7 @@ export const ProjectEditor = forwardRef<
     if (dirty && !(await confirm(t.discardConfirm))) return;
     if (
       !(await confirm(
-        `${t.matchConfirm}\n\n${matchIdentityText(project, t.matchSource)}\n\n${matchIdentityText(claimTarget, t.matchTarget)}`,
+        `${t.matchConfirm}\n\n${matchIdentityText(project, t.matchSource)}\n\n${matchIdentityText(claimTarget, t.matchTarget)}\n\n${t.aiVisualMergeHelp}`,
       ))
     )
       return;

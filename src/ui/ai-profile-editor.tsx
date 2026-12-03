@@ -15,14 +15,17 @@ const suggestedEndpoints: Record<AiProtocol, string> = {
   'openai-chat': 'https://api.openai.com/v1/chat/completions',
   'openai-responses': 'https://api.openai.com/v1/responses',
   'anthropic-messages': 'https://api.anthropic.com/v1/messages',
+  'openai-images': 'https://api.openai.com/v1/images',
 };
 
 export function AiProfileEditor({
   profile,
+  initialProtocol = 'openai-chat',
   onSaved,
   onClose,
 }: {
   profile?: AiProfile;
+  initialProtocol?: AiProtocol;
   onSaved(saved: AiProfile): void;
   onClose(): void;
 }) {
@@ -30,13 +33,15 @@ export function AiProfileEditor({
   const { confirm, confirmation } = useConfirmation();
   const [name, setName] = useState(profile?.name ?? '');
   const [protocol, setProtocol] = useState<AiProtocol>(
-    profile?.protocol ?? 'openai-chat',
+    profile?.protocol ?? initialProtocol,
   );
   const [endpoint, setEndpoint] = useState(
-    profile?.endpoint ?? suggestedEndpoints['openai-chat'],
+    profile?.endpoint ?? suggestedEndpoints[initialProtocol],
   );
   const [model, setModel] = useState(profile?.model ?? '');
   const [streaming, setStreaming] = useState(profile?.streaming ?? false);
+  const [imageInput, setImageInput] = useState(profile?.imageInput ?? false);
+  const images = protocol === 'openai-images';
   const [apiKey, setApiKey] = useState('');
   const [removeKey, setRemoveKey] = useState(false);
   const [allowHttp, setAllowHttp] = useState(false);
@@ -44,10 +49,11 @@ export function AiProfileEditor({
   const [error, setError] = useState<TranslationKey | null>(null);
   const dirty =
     name !== (profile?.name ?? '') ||
-    protocol !== (profile?.protocol ?? 'openai-chat') ||
-    endpoint !== (profile?.endpoint ?? suggestedEndpoints['openai-chat']) ||
+    protocol !== (profile?.protocol ?? initialProtocol) ||
+    endpoint !== (profile?.endpoint ?? suggestedEndpoints[initialProtocol]) ||
     model !== (profile?.model ?? '') ||
     streaming !== (profile?.streaming ?? false) ||
+    imageInput !== (profile?.imageInput ?? false) ||
     Boolean(apiKey) ||
     removeKey;
   const http = /^http:\/\//i.test(endpoint.trim());
@@ -75,7 +81,8 @@ export function AiProfileEditor({
         protocol,
         endpoint,
         model,
-        streaming,
+        streaming: !images && streaming,
+        imageInput: !images && imageInput,
         credential,
         allowInsecureHttp: http && allowHttp,
       });
@@ -150,7 +157,7 @@ export function AiProfileEditor({
               />
             </label>
             <p id="ai-endpoint-help" className="sm-help sm-ai-full">
-              {t.aiEndpointHelp}
+              {images ? t.aiImagesEndpointHelp : t.aiEndpointHelp}
             </p>
             {http && (
               <label className="sm-ai-check sm-ai-full">
@@ -200,14 +207,26 @@ export function AiProfileEditor({
                 {t.aiRemoveKey}
               </label>
             )}
-            <label className="sm-ai-check">
-              <input
-                type="checkbox"
-                checked={streaming}
-                onChange={(event) => setStreaming(event.target.checked)}
-              />
-              {t.aiStreamingCapability}
-            </label>
+            {!images && (
+              <>
+                <label className="sm-ai-check">
+                  <input
+                    type="checkbox"
+                    checked={streaming}
+                    onChange={(event) => setStreaming(event.target.checked)}
+                  />
+                  {t.aiStreamingCapability}
+                </label>
+                <label className="sm-ai-check">
+                  <input
+                    type="checkbox"
+                    checked={imageInput}
+                    onChange={(event) => setImageInput(event.target.checked)}
+                  />
+                  {t.aiImageCapability}
+                </label>
+              </>
+            )}
           </div>
         </fieldset>
         {error && <Notice danger>{t[error]}</Notice>}

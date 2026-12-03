@@ -152,13 +152,15 @@ export interface ResponseValues extends AiResponseValues {
 export async function request<T extends AppRequest>(
   message: T,
 ): Promise<ResponseValues[T['type']]> {
+  const inFlightAi =
+    message.type === 'ai-send' || message.type === 'ai-visual-request';
   const disconnected = () =>
-    new Error(message.type === 'ai-send' ? 'ai-interrupted' : 'storage');
+    new Error(inFlightAi ? 'ai-interrupted' : 'storage');
   const response: RpcResult<ResponseValues[T['type']]> | undefined =
     await chrome.runtime
       .sendMessage({ channel: CHANNEL, ...message })
       .catch((error: unknown) => {
-        if (message.type === 'ai-send') throw disconnected();
+        if (inFlightAi) throw disconnected();
         throw error;
       });
   if (!response) throw disconnected();

@@ -9,9 +9,13 @@ import {
   type AiTarget,
   type AiTurn,
 } from '../application/ai-chat-types';
+import type { AiImage } from '../application/ai-image';
 import type { AiTargets } from '../application/ai-tools';
 import { AiActionCard, AiActionPicker, type AiDecision } from './ai-actions';
 import { AiBatchCard } from './ai-batch';
+import { AiChatAttachment } from './ai-chat-attachment';
+import { AiImagePicker } from './ai-image-picker';
+import { AiVisualCards } from './ai-visual-cards';
 import { applicationClient } from '../runtime/client';
 import { AiProfileEditor } from './ai-profile-editor';
 import { useConfirmation } from './confirmation';
@@ -34,8 +38,9 @@ function ChatTarget({ target }: { target: AiTarget }) {
     <>
       <strong>{target.name}</strong>
       <span>
-        {t[aiProtocolKeys[target.protocol]]} · {target.model} ·{' '}
-        {target.streaming ? t.aiStreaming : t.aiNonStreaming}
+        {t[aiProtocolKeys[target.protocol]]} · {target.model}
+        {target.protocol !== 'openai-images' &&
+          ` · ${target.streaming ? t.aiStreaming : t.aiNonStreaming}`}
       </span>
       <code>{target.endpoint}</code>
     </>
@@ -50,8 +55,14 @@ function Turn({
   onPick,
   onOpen,
   onDecision,
+  conversationId,
+  image,
+  onImageChange,
 }: {
   turn: AiTurn;
+  conversationId: string;
+  image?: AiImage;
+  onImageChange(): void;
   targets: AiTargets | null;
   onPick(id: string): void;
   onOpen(id: string): void;
@@ -73,6 +84,16 @@ function Turn({
           <h3>{t.aiYou}</h3>
           <p className="sm-ai-text">{turn.user}</p>
         </div>
+      )}
+      {turn.imageUnavailable && turn.status !== 'running' && (
+        <AiChatAttachment
+          conversationId={conversationId}
+          turnId={turn.id}
+          image={image}
+          saved={Boolean(turn.imageSaved)}
+          disabled={disabled}
+          onChange={onImageChange}
+        />
       )}
       {turn.assistant && (
         <div>
@@ -118,7 +139,16 @@ export function AiChatPage() {
   const { confirm, confirmation } = useConfirmation();
   const [profiles, setProfiles] = useState<AiProfile[] | null>(null);
   const [histories, setHistories] = useState<AiConversationSummary[]>([]);
-  const [profileId, setProfileId] = useState('');
+  const initialProject =
+    new URLSearchParams(location.search).get('visual') ?? '';
+  const [showCards, setShowCards] = useState(() =>
+    new URLSearchParams(location.search).has('visual'),
+  );
+  const [visualBusy, setVisualBusy] = useState(false);
+  const [chatProfileId, setChatProfileId] = useState('');
+  const [imagesProfileId, setImagesProfileId] = useState('');
+  const profileId = showCards ? imagesProfileId : chatProfileId;
+  const setProfileId = showCards ? setImagesProfileId : setChatProfileId;
   const [editor, setEditor] = useState<AiProfile | 'new' | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [transcript, setTranscript] = useState<{
@@ -127,6 +157,12 @@ export function AiChatPage() {
   } | null>(null);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [draft, setDraft] = useState('');
+  const [image, setImage] = useState<AiImage | null>(null);
+  const [imageReading, setImageReading] = useState(false);
+  const [localAttachment, setLocalAttachment] = useState<{
+    turnId: string;
+    image: AiImage;
+  } | null>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
   const [action, setAction] = useState<AiSendInput['action']>();
   const [targets, setTargets] = useState<AiTargets | null>(null);
@@ -139,11 +175,19 @@ export function AiChatPage() {
   const [error, setError] = useState<TranslationKey | null>(null);
   const [actionNotice, setActionNotice] = useState<TranslationKey | null>(null);
   const [working, setWorking] = useState(false);
-  const profile = profiles?.find((item) => item.id === profileId);
+  const shownProfiles = profiles?.filter(
+    (item) => (item.protocol === 'openai-images') === showCards,
+  );
+  const profile = shownProfiles?.find((item) => item.id === profileId);
+  const imageUnavailable = action
+    ? 'aiImageActionHelp'
+    : !profile?.imageInput
+      ? 'aiImageProfileHelp'
+      : undefined;
   const visibleId = running?.conversationId ?? selected;
   const conversation = transcript?.id === visibleId ? transcript?.value : null;
   const needsTargets = Boolean(
-    action || conversation?.turns.some((turn) => turn.action),
+    showCards || action || conversation?.turns.some((turn) => turn.action),
   );
   const awaitingHistory = Boolean(selected && transcript?.id !== visibleId);
   const otherRequestRunning = conversation?.turns.at(-1)?.status === 'running';
@@ -237,7 +281,14 @@ export function AiChatPage() {
   }, [visibleId, running, historyVersion]);
 
   async function chooseConversation(id: string | null) {
-    if (draft.trim() && !(await confirm(t.aiDiscardDraft))) return;
+    if (
+      (draft.trim() || image || imageReading) &&
+      !(await confirm(t.aiDiscardDraft))
+    )
+      return;
+    setImage(null);
+    setImageReading(false);
+    setLocalAttachment(null);
     setSelected(id);
     setDraft('');
     setAction(undefined);
@@ -252,6 +303,12 @@ export function AiChatPage() {
         (left, right) => left.name.localeCompare(right.name),
       ),
     );
+    if (saved.protocol === 'openai-images' || editor !== 'new') {
+      setShowCards(saved.protocol === 'openai-images');
+      (saved.protocol === 'openai-images'
+        ? setImagesProfileId
+        : setChatProfileId)(saved.id);
+    }
     setEditor(null);
     setActionNotice('aiProfileSaved');
   }
@@ -345,7 +402,17 @@ export function AiChatPage() {
       awaitingHistory ||
       !profile ||
       !hasTarget ||
+      imageReading ||
+      (image && imageUnavailable) ||
       !draft.trim()
+    )
+      return;
+    const firstImage = image && !profile.imageConsent;
+    if (
+      firstImage &&
+      !(await confirm(
+        `${t.aiImageConsent} ${profile.name} · ${profile.model} · ${profile.endpoint}`,
+      ))
     )
       return;
     const turnId = crypto.randomUUID();
@@ -363,6 +430,8 @@ export function AiChatPage() {
         profileRevision: profile.revision,
         message: draft,
         action,
+        image: image ?? undefined,
+        imageConsent: firstImage ? true : undefined,
       });
     } catch (cause) {
       const status =
@@ -386,9 +455,16 @@ export function AiChatPage() {
       if (saved?.turns.some((turn) => turn.id === turnId)) {
         setTranscript({ id: conversationId, value: saved });
         setSelected(conversationId);
+        if (image) {
+          setLocalAttachment({ turnId, image });
+          setImage(null);
+        }
         setDraft('');
       }
-      if (result.status === 'failed' && result.error === 'conflict')
+      if (
+        firstImage ||
+        (result.status === 'failed' && result.error === 'conflict')
+      )
         setProfiles(await chat.profiles());
       await refreshHistory();
     } catch (cause) {
@@ -412,6 +488,13 @@ export function AiChatPage() {
     }
   }
 
+  function changeMode(cards: boolean) {
+    if (cards === showCards) return;
+    setShowCards(cards);
+    setError(null);
+    setOutcome(null);
+    setActionNotice(null);
+  }
   const permissionDenied =
     outcome?.status === 'failed' && outcome.error === 'permission';
   return (
@@ -431,6 +514,22 @@ export function AiChatPage() {
           </a>
         </div>
         {confirmation}
+        <div className="sm-button-row sm-ai-mode">
+          <Button
+            disabled={busy || visualBusy || Boolean(editor) || imageReading}
+            aria-pressed={!showCards}
+            onClick={() => changeMode(false)}
+          >
+            {t.aiVisualChat}
+          </Button>
+          <Button
+            disabled={busy || visualBusy || Boolean(editor) || imageReading}
+            aria-pressed={showCards}
+            onClick={() => changeMode(true)}
+          >
+            {t.aiVisualOpen}
+          </Button>
+        </div>
         {error && <Notice danger>{t[error]}</Notice>}
         {actionNotice && <Notice>{t[actionNotice]}</Notice>}
         {!profiles && !error && <Loading />}
@@ -446,7 +545,9 @@ export function AiChatPage() {
                   {t.aiActiveProfile}
                   <select
                     value={profile?.id ?? ''}
-                    disabled={busy || Boolean(editor)}
+                    disabled={
+                      busy || visualBusy || Boolean(editor) || imageReading
+                    }
                     onChange={(event) => {
                       setProfileId(event.target.value);
                       setOutcome(null);
@@ -455,7 +556,7 @@ export function AiChatPage() {
                     }}
                   >
                     <option value="">{t.aiChooseProfile}</option>
-                    {profiles.map((item) => (
+                    {shownProfiles?.map((item) => (
                       <option key={item.id} value={item.id}>
                         {item.name}
                       </option>
@@ -464,14 +565,18 @@ export function AiChatPage() {
                 </label>
                 <div className="sm-button-row">
                   <Button
-                    disabled={busy || Boolean(editor)}
+                    disabled={
+                      busy || visualBusy || Boolean(editor) || imageReading
+                    }
                     onClick={() => openEditor('new')}
                   >
                     {t.aiNewProfile}
                   </Button>
                   {profile && (
                     <Button
-                      disabled={busy || Boolean(editor)}
+                      disabled={
+                        busy || visualBusy || Boolean(editor) || imageReading
+                      }
                       onClick={() => openEditor(profile)}
                     >
                       {t.aiEditProfile}
@@ -480,7 +585,9 @@ export function AiChatPage() {
                   {profile && (
                     <Button
                       variant="danger"
-                      disabled={busy || Boolean(editor)}
+                      disabled={
+                        busy || visualBusy || Boolean(editor) || imageReading
+                      }
                       onClick={() => void deleteProfile(profile)}
                     >
                       {t.aiDeleteProfile}
@@ -488,206 +595,246 @@ export function AiChatPage() {
                   )}
                 </div>
               </section>
-              <section
-                className="sm-ai-panel"
-                aria-labelledby="ai-history-title"
-              >
-                <h2 id="ai-history-title">{t.aiHistory}</h2>
-                <div className="sm-button-row">
-                  <Button
-                    disabled={busy}
-                    onClick={() => void chooseConversation(null)}
-                  >
-                    {t.aiNewConversation}
-                  </Button>
-                  <Button
-                    variant="danger"
-                    disabled={busy || !histories.length}
-                    onClick={() => void deleteHistory('all')}
-                  >
-                    {t.aiClearHistory}
-                  </Button>
-                </div>
-                {histories.length ? (
-                  <ul className="sm-ai-history-list">
-                    {histories.map((item) => (
-                      <li key={item.id}>
-                        <button
-                          type="button"
-                          className={`sm-project-choice ${item.id === selected ? 'is-selected' : ''}`}
-                          disabled={busy}
-                          aria-current={
-                            item.id === selected ? 'true' : undefined
-                          }
-                          onClick={() => void chooseConversation(item.id)}
-                        >
-                          {item.title ?? t.aiUntitledConversation}
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="sm-help">{t.aiNoHistory}</p>
-                )}
-              </section>
+              {!showCards && (
+                <section
+                  className="sm-ai-panel"
+                  aria-labelledby="ai-history-title"
+                >
+                  <h2 id="ai-history-title">{t.aiHistory}</h2>
+                  <div className="sm-button-row">
+                    <Button
+                      disabled={busy || imageReading}
+                      onClick={() => void chooseConversation(null)}
+                    >
+                      {t.aiNewConversation}
+                    </Button>
+                    <Button
+                      variant="danger"
+                      disabled={busy || !histories.length}
+                      onClick={() => void deleteHistory('all')}
+                    >
+                      {t.aiClearHistory}
+                    </Button>
+                  </div>
+                  {histories.length ? (
+                    <ul className="sm-ai-history-list">
+                      {histories.map((item) => (
+                        <li key={item.id}>
+                          <button
+                            type="button"
+                            className={`sm-project-choice ${item.id === selected ? 'is-selected' : ''}`}
+                            disabled={busy || imageReading}
+                            aria-current={
+                              item.id === selected ? 'true' : undefined
+                            }
+                            onClick={() => void chooseConversation(item.id)}
+                          >
+                            {item.title ?? t.aiUntitledConversation}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="sm-help">{t.aiNoHistory}</p>
+                  )}
+                </section>
+              )}
             </aside>
             <div className="sm-ai-stack">
               {editor && (
                 <AiProfileEditor
                   profile={editor === 'new' ? undefined : editor}
+                  initialProtocol={showCards ? 'openai-images' : 'openai-chat'}
                   onSaved={savedProfile}
                   onClose={() => setEditor(null)}
                 />
               )}
-              <section
-                className="sm-ai-panel"
-                aria-labelledby="ai-conversation-title"
-              >
-                <div className="sm-ai-turn-heading">
-                  <h2 id="ai-conversation-title">{t.aiConversation}</h2>
-                  {selected && (
-                    <Button
-                      variant="danger"
-                      disabled={busy || awaitingHistory}
-                      onClick={() => void deleteHistory('conversation')}
-                    >
-                      {t.aiDeleteConversation}
-                    </Button>
-                  )}
-                </div>
+              <div hidden={!showCards}>
+                <AiVisualCards
+                  profile={showCards ? profile : undefined}
+                  projects={targets?.projects}
+                  initialProject={initialProject}
+                  disabled={Boolean(editor)}
+                  onBusy={setVisualBusy}
+                />
+              </div>
+              {!showCards && (
                 <section
-                  className="sm-ai-request-target"
-                  aria-labelledby="ai-target-title"
+                  className="sm-ai-panel"
+                  aria-labelledby="ai-conversation-title"
                 >
-                  <h3 id="ai-target-title">{t.aiRequestTarget}</h3>
-                  {target ? (
-                    <div className="sm-ai-target">
-                      <ChatTarget target={target} />
-                    </div>
-                  ) : (
-                    <p className="sm-help">{t.aiSelectBeforeSend}</p>
-                  )}
-                  {target?.endpoint.startsWith('http:') && (
-                    <p className="sm-help">{t.aiHttpTarget}</p>
-                  )}
-                  {target && <p className="sm-help">{t.aiPrivacy}</p>}
-                  {profile && permissionDenied && (
-                    <div>
+                  <div className="sm-ai-turn-heading">
+                    <h2 id="ai-conversation-title">{t.aiConversation}</h2>
+                    {selected && (
                       <Button
-                        disabled={working}
-                        onClick={() =>
-                          void doAction(async () => {
-                            await chat.grantAccess(profile.endpoint);
-                            setOutcome(null);
-                            setActionNotice('aiPermissionGranted');
-                          })
-                        }
+                        variant="danger"
+                        disabled={busy || awaitingHistory}
+                        onClick={() => void deleteHistory('conversation')}
                       >
-                        {t.aiGrantAccess}
+                        {t.aiDeleteConversation}
                       </Button>
-                    </div>
-                  )}
-                </section>
-                {awaitingHistory && !running && !error && <Loading />}
-                {conversation && (
-                  <ol className="sm-ai-transcript">
-                    {conversation.turns.map((turn) => (
-                      <Turn
-                        key={turn.id}
-                        turn={turn}
-                        disabled={busy}
-                        targets={targets}
-                        onPick={(projectId) => {
-                          setAction({
-                            kind: 'view',
-                            projectId,
-                            searchTurnId: turn.id,
-                          });
-                          messageInput.current?.focus();
-                        }}
-                        onOpen={(projectId) =>
-                          void doAction(() => chat.openProject(projectId))
-                        }
-                        onDecision={(decision) =>
-                          void resolveSuggestion(turn.id, decision)
-                        }
-                        onDelete={() => void deleteHistory('turn', turn.id)}
-                      />
-                    ))}
-                  </ol>
-                )}
-                <form
-                  className="sm-ai-stack"
-                  onSubmit={(event) => void send(event)}
-                >
-                  <AiActionPicker
-                    action={action}
-                    targets={targets}
-                    onChange={setAction}
-                    disabled={busy}
-                  />
-                  <div className="sm-field">
-                    <label htmlFor="ai-message">{t.aiMessage}</label>
-                    <textarea
-                      id="ai-message"
-                      ref={messageInput}
-                      rows={3}
-                      maxLength={maxAiMessageLength}
-                      value={draft}
-                      readOnly={Boolean(running)}
-                      onChange={(event) => setDraft(event.target.value)}
-                      aria-describedby={
-                        action?.kind === 'view' || action?.kind === 'suggest'
-                          ? 'ai-project-fields'
-                          : 'ai-context-help'
-                      }
-                    />
-                  </div>
-                  <p id="ai-context-help" className="sm-help">
-                    {action?.kind === 'batch'
-                      ? t.aiBatchComposeHelp
-                      : action
-                        ? t.aiActionContextHelp
-                        : t.aiContextHelp}
-                  </p>
-                  <div className="sm-button-row">
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      disabled={
-                        busy ||
-                        awaitingHistory ||
-                        Boolean(editor) ||
-                        !profile ||
-                        !hasTarget ||
-                        !draft.trim()
-                      }
-                    >
-                      {action?.kind === 'batch' ? t.aiBatchPlan : t.aiSend}
-                    </Button>
-                    {(running || otherRequestRunning) && (
-                      <Button onClick={cancel}>{t.aiCancelRequest}</Button>
                     )}
                   </div>
-                  {(running || otherRequestRunning) && (
-                    <Notice>{t.aiRunning}</Notice>
+                  <section
+                    className="sm-ai-request-target"
+                    aria-labelledby="ai-target-title"
+                  >
+                    <h3 id="ai-target-title">{t.aiRequestTarget}</h3>
+                    {target ? (
+                      <div className="sm-ai-target">
+                        <ChatTarget target={target} />
+                      </div>
+                    ) : (
+                      <p className="sm-help">{t.aiSelectBeforeSend}</p>
+                    )}
+                    {target?.endpoint.startsWith('http:') && (
+                      <p className="sm-help">{t.aiHttpTarget}</p>
+                    )}
+                    {target && <p className="sm-help">{t.aiPrivacy}</p>}
+                    {profile && permissionDenied && (
+                      <div>
+                        <Button
+                          disabled={working}
+                          onClick={() =>
+                            void doAction(async () => {
+                              await chat.grantAccess(profile.endpoint);
+                              setOutcome(null);
+                              setActionNotice('aiPermissionGranted');
+                            })
+                          }
+                        >
+                          {t.aiGrantAccess}
+                        </Button>
+                      </div>
+                    )}
+                  </section>
+                  {awaitingHistory && !running && !error && <Loading />}
+                  {conversation && (
+                    <ol className="sm-ai-transcript">
+                      {conversation.turns.map((turn) => (
+                        <Turn
+                          key={turn.id}
+                          turn={turn}
+                          conversationId={conversation.id}
+                          image={
+                            localAttachment?.turnId === turn.id
+                              ? localAttachment.image
+                              : undefined
+                          }
+                          onImageChange={() => {
+                            setLocalAttachment((previous) =>
+                              previous?.turnId === turn.id ? null : previous,
+                            );
+                            setHistoryVersion((version) => version + 1);
+                          }}
+                          disabled={busy}
+                          targets={targets}
+                          onPick={(projectId) => {
+                            if (image || imageReading) return;
+                            setAction({
+                              kind: 'view',
+                              projectId,
+                              searchTurnId: turn.id,
+                            });
+                            messageInput.current?.focus();
+                          }}
+                          onOpen={(projectId) =>
+                            void doAction(() => chat.openProject(projectId))
+                          }
+                          onDecision={(decision) =>
+                            void resolveSuggestion(turn.id, decision)
+                          }
+                          onDelete={() => void deleteHistory('turn', turn.id)}
+                        />
+                      ))}
+                    </ol>
                   )}
-                  {!running && outcome && (
-                    <Notice
-                      danger={
-                        outcome.status === 'failed' ||
-                        outcome.status === 'interrupted'
-                      }
+                  <form
+                    className="sm-ai-stack"
+                    onSubmit={(event) => void send(event)}
+                  >
+                    <AiActionPicker
+                      action={action}
+                      targets={targets}
+                      onChange={setAction}
+                      disabled={busy || Boolean(image) || imageReading}
+                    />
+                    <AiImagePicker
+                      image={image}
+                      onChange={setImage}
+                      onReadingChange={setImageReading}
+                      disabled={busy || awaitingHistory || Boolean(editor)}
+                      unavailable={imageUnavailable}
                     >
-                      {t[statusKeys[outcome.status]]}
-                      {outcome.status === 'failed' &&
-                        ` ${t[aiErrorKey(new Error(outcome.error))]}`}
-                      {outcome.status === 'interrupted' &&
-                        ` ${t.aiInterruptedHelp}`}
-                    </Notice>
-                  )}
-                </form>
-              </section>
+                      <div className="sm-field">
+                        <label htmlFor="ai-message">{t.aiMessage}</label>
+                        <textarea
+                          id="ai-message"
+                          ref={messageInput}
+                          rows={3}
+                          maxLength={maxAiMessageLength}
+                          value={draft}
+                          readOnly={Boolean(running)}
+                          onChange={(event) => setDraft(event.target.value)}
+                          aria-describedby={
+                            action?.kind === 'view' ||
+                            action?.kind === 'suggest'
+                              ? 'ai-project-fields'
+                              : 'ai-context-help'
+                          }
+                        />
+                      </div>
+                    </AiImagePicker>
+                    <p id="ai-context-help" className="sm-help">
+                      {image
+                        ? t.aiImageChatHelp
+                        : action?.kind === 'batch'
+                          ? t.aiBatchComposeHelp
+                          : action
+                            ? t.aiActionContextHelp
+                            : t.aiContextHelp}
+                    </p>
+                    <div className="sm-button-row">
+                      <Button
+                        type="submit"
+                        variant="primary"
+                        disabled={
+                          busy ||
+                          awaitingHistory ||
+                          Boolean(editor) ||
+                          !profile ||
+                          !hasTarget ||
+                          imageReading ||
+                          Boolean(image && imageUnavailable) ||
+                          !draft.trim()
+                        }
+                      >
+                        {action?.kind === 'batch' ? t.aiBatchPlan : t.aiSend}
+                      </Button>
+                      {(running || otherRequestRunning) && (
+                        <Button onClick={cancel}>{t.aiCancelRequest}</Button>
+                      )}
+                    </div>
+                    {(running || otherRequestRunning) && (
+                      <Notice>{t.aiRunning}</Notice>
+                    )}
+                    {!running && outcome && (
+                      <Notice
+                        danger={
+                          outcome.status === 'failed' ||
+                          outcome.status === 'interrupted'
+                        }
+                      >
+                        {t[statusKeys[outcome.status]]}
+                        {outcome.status === 'failed' &&
+                          ` ${t[aiErrorKey(new Error(outcome.error))]}`}
+                        {outcome.status === 'interrupted' &&
+                          ` ${t.aiInterruptedHelp}`}
+                      </Notice>
+                    )}
+                  </form>
+                </section>
+              )}
             </div>
           </div>
         )}

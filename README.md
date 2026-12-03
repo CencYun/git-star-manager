@@ -44,13 +44,19 @@
 
 在「对话操作」里选择「搜索本地 Star」，用支持工具调用的模型生成查询条件。扩展在所选账号范围内检索，显示所有命中及同步完整度。可以选中一个结果继续询问，或生成备注、说明和标签建议。界面会显示发送给模型的项目字段，个人记录变更须经预览和确认。聊天也可启动指定账号的同步或打开已验证的仓库。
 
+### AI 图片与视觉卡片
+
+给支持图片的对话配置勾选「此聊天模型支持图片输入」。每次可选择、粘贴或拖入一张 PNG、JPEG 或 WebP，最大 3 MiB。每个配置版本首次发送图片前会显示服务商和发送范围。聊天提供分析建议。历史只记录附件状态和对话内容，可主动保存或删除本地附件。
+
+在 AI 页切换到「视觉卡片」，或从管理页的项目详情打开。选择 OpenAI Images 配置，填写以 `/images` 结尾的 API 基础地址和支持 PNG 输出的 GPT Image 模型 ID。生成前勾选要发送的备注、说明或标签并核对原文。编辑需要自己选一张图片并填写指令。预览后可保存到项目，每个项目保留一张卡片，可单独导出或删除。图片和对话都留在独立的本地存储，JSON 和 Gist 备份仅包含原有项目数据。
+
 ## 验证
 
 - `npm run check`：TypeScript、ESLint、Prettier 检查。
 - `npm test -- tests/application.test.ts`：应用接口契约（真实 IndexedDB 语义的内存实现，重开数据库、隔离、身份补齐和并发编辑）。
 - `npm test -- tests/page-bridge.test.ts`：GitHub/Gitee 仓库及 Star 列表 DOM Adapter 的识别与安全降级。
 - `npm test -- tests/local-search.test.ts tests/background.test.ts`：结构化本地检索、全部字段/筛选/排序、部分同步、提交后更新与消息权限。
-- `npm test -- tests/ai-chat.test.ts tests/ai-actions.test.ts` 验证对话配置、三种协议、工具权限、本地检索和建议确认。
+- `npm test -- tests/ai-chat.test.ts tests/ai-actions.test.ts tests/ai-images.test.ts` 验证对话配置、三种协议、工具权限、本地检索、建议确认和图片流程。
 - `npx playwright install chromium` 后，`npm run build && npm run test:smoke`：加载真实构建扩展，验证网页入口、动态列表、双平台隔离、权限开关、表单保存、重开、后台重启和识别失败。受控平台 DOM fixture 属于浏览器 Adapter seam，不等同于真实登录账号的 Star 验收。
 
 真实平台人工验收步骤见 [浏览器验收](docs/browser-acceptance.md)。本项目不需要云端密钥或自建后端。
