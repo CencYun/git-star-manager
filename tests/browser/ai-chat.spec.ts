@@ -1151,14 +1151,14 @@ test('generates, previews, saves, exports, deletes and cancels Images cards thro
 }) => {
   const { origin, requests, close } = await imageFixture();
   try {
-    const page = await context.newPage();
-    await page.goto(`chrome-extension://${extensionId}/manager.html`);
-    await page.getByLabel(/语言|Language/).selectOption('en');
-    const { projectId } = await rpc(page, {
+    const manager = await context.newPage();
+    await manager.goto(`chrome-extension://${extensionId}/manager.html`);
+    await manager.getByLabel(/语言|Language/).selectOption('en');
+    const { projectId } = await rpc(manager, {
       type: 'add-project',
       url: 'https://github.com/local/card-project',
     });
-    await rpc(page, {
+    await rpc(manager, {
       type: 'save-record',
       projectId,
       expectedRevision: 0,
@@ -1168,9 +1168,17 @@ test('generates, previews, saves, exports, deletes and cancels Images cards thro
         tags: ['private-tag'],
       },
     });
-    await page.goto(
-      `chrome-extension://${extensionId}/ai.html?visual=${projectId}`,
+    await manager.goto(
+      `chrome-extension://${extensionId}/manager.html?project=${projectId}`,
     );
+    await expect(
+      rpc(manager, { type: 'ai-visual-card', projectId }),
+    ).rejects.toThrow('forbidden');
+    const opened = context.waitForEvent('page');
+    await manager
+      .getByRole('link', { name: 'Open project visual cards' })
+      .click();
+    const page = await opened;
     await grantHost(context, extensionId, `${origin}/*`);
     const heading = page.getByRole('heading', { name: 'Project visual cards' });
     await expect(heading).toBeVisible();

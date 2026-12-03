@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AiProfile } from '../application/ai-chat-types';
 import type { AiImage } from '../application/ai-image';
 import type { AiProjectRef } from '../application/ai-tools';
@@ -58,7 +58,11 @@ export function AiVisualCards({
   const [reading, setReading] = useState(false);
   const [preview, setPreview] = useState<AiVisualImage | null>(null);
   const [working, setWorking] = useState(false);
-  const [running, setRunning] = useState<string | null>(null);
+  const [running, setRunning] = useState<{
+    id: string;
+    profile: AiProfile;
+  } | null>(null);
+  const cancelled = useRef(false);
   const [outcome, setOutcome] = useState<AiVisualOutcome['status'] | null>(
     null,
   );
@@ -66,7 +70,8 @@ export function AiVisualCards({
   const [notice, setNotice] = useState<TranslationKey | null>(null);
   const selected = data?.projectId === projectId ? data : null;
   const locked = disabled || working || Boolean(running);
-  const endpoint = profile && aiImagesEndpoint(profile.endpoint, operation);
+  const target = running?.profile ?? profile;
+  const endpoint = target && aiImagesEndpoint(target.endpoint, operation);
   const requestReady =
     operation === 'generate' ? fields.length > 0 : source && instruction.trim();
 
@@ -146,7 +151,8 @@ export function AiVisualCards({
       ))
     )
       return;
-    setRunning(requestId);
+    cancelled.current = false;
+    setRunning({ id: requestId, profile });
     onBusy(true);
     setError(null);
     setNotice(null);
@@ -155,6 +161,10 @@ export function AiVisualCards({
       const result = await chat.requestVisualCard(input);
       if (result.status === 'succeeded') {
         await validateImagePreview(result.image);
+        if (cancelled.current) {
+          setOutcome('cancelled');
+          return;
+        }
         setPreview(result.image);
       }
       if (result.status === 'failed') {
@@ -170,7 +180,10 @@ export function AiVisualCards({
       }
       setOutcome(result.status);
     } catch (cause) {
-      setError(aiErrorKey(cause));
+      if (cancelled.current) setOutcome('cancelled');
+      else if (cause instanceof Error && cause.message === 'ai-interrupted')
+        setOutcome('interrupted');
+      else setError(aiErrorKey(cause));
     } finally {
       setRunning(null);
       onBusy(false);
@@ -282,6 +295,43 @@ export function AiVisualCards({
           </div>
         </section>
       )}
+      {(selected || running) && target && (
+        <section
+          className="sm-ai-request-target"
+          aria-labelledby="ai-visual-target"
+        >
+          <h3 id="ai-visual-target">{t.aiRequestTarget}</h3>
+          <div className="sm-ai-target">
+            <strong>{target.name}</strong>
+            <span>
+              {t.aiOpenAiImages} · {target.model}
+            </span>
+            <code>{endpoint}</code>
+          </div>
+          <p className="sm-help">
+            {target.endpoint.startsWith('http:') ? t.aiHttpTarget : t.aiPrivacy}
+          </p>
+        </section>
+      )}
+      {running && (
+        <div className="sm-button-row">
+          <span role="status">{t.aiRunning}</span>
+          <Button
+            onClick={() => {
+              cancelled.current = true;
+              void chat
+                .cancelVisualCard(running.id)
+                .catch((cause: unknown) => setError(aiErrorKey(cause)));
+            }}
+          >
+            {t.aiCancelRequest}
+          </Button>
+        </div>
+      )}
+      {outcome === 'cancelled' && <Notice>{t.aiCancelled}</Notice>}
+      {outcome === 'interrupted' && (
+        <Notice danger>{t.aiVisualInterrupted}</Notice>
+      )}
       {selected && !profile && (
         <p className="sm-help">{t.aiVisualChooseProfile}</p>
       )}
@@ -306,24 +356,6 @@ export function AiVisualCards({
                 <option value="edit">{t.aiVisualEdit}</option>
               </select>
             </label>
-            <section
-              className="sm-ai-request-target"
-              aria-labelledby="ai-visual-target"
-            >
-              <h3 id="ai-visual-target">{t.aiRequestTarget}</h3>
-              <div className="sm-ai-target">
-                <strong>{profile.name}</strong>
-                <span>
-                  {t.aiOpenAiImages} · {profile.model}
-                </span>
-                <code>{endpoint}</code>
-              </div>
-              <p className="sm-help">
-                {profile.endpoint.startsWith('http:')
-                  ? t.aiHttpTarget
-                  : t.aiPrivacy}
-              </p>
-            </section>
             {operation === 'generate' ? (
               <fieldset className="sm-ai-turn">
                 <legend>{t.aiVisualFields}</legend>
@@ -387,20 +419,6 @@ export function AiVisualCards({
               </Button>
             </div>
           </fieldset>
-          {running && (
-            <div className="sm-button-row">
-              <span role="status">{t.aiRunning}</span>
-              <Button
-                onClick={() =>
-                  void chat
-                    .cancelVisualCard(running)
-                    .catch((cause: unknown) => setError(aiErrorKey(cause)))
-                }
-              >
-                {t.aiCancelRequest}
-              </Button>
-            </div>
-          )}
           {error === 'aiPermissionError' && (
             <div>
               <Button
@@ -415,10 +433,6 @@ export function AiVisualCards({
                 {t.aiGrantAccess}
               </Button>
             </div>
-          )}
-          {outcome === 'cancelled' && <Notice>{t.aiCancelled}</Notice>}
-          {outcome === 'interrupted' && (
-            <Notice danger>{t.aiVisualInterrupted}</Notice>
           )}
         </form>
       )}

@@ -4,6 +4,7 @@ import { createApplication } from '../src/application/application';
 import { createGistBackupService } from '../src/platform/gist-backup';
 import type { BackupScopeSelection } from '../src/application/types';
 import type { GistBackupStorage } from '../src/platform/gist-backup';
+import { pixelPng } from './fixtures/pixel-png';
 
 const scopes: BackupScopeSelection[] = [
   { platform: 'github', kind: 'pending-account', login: 'alice' },
@@ -335,6 +336,42 @@ describe('manual Gist backup service', () => {
   });
 });
 describe('Gist backup application workflow', () => {
+  it('uploads project records without saved visual card bytes', async () => {
+    const { service, gists } = serviceFixture();
+    const app = createApplication(crypto.randomUUID(), { gistBackup: service });
+    try {
+      const project = await app.observe(
+        {
+          url: 'https://github.com/owner/card-project',
+          stableId: '42',
+          platformDescription: null,
+          viewerLogin: 'alice',
+          starred: true,
+        },
+        'fixture',
+      );
+      if (!project) throw new Error('Expected a project');
+      await app.saveRecord(
+        project.id,
+        { note: 'Backup note', explanation: '', tags: [] },
+        project.record.revision,
+      );
+      await app.aiChat.saveVisualCard(
+        project.id,
+        { mimeType: 'image/png', base64: pixelPng },
+        null,
+      );
+      await app.authorizeGistBackup('gist-token');
+      await app.selectGist('existing-id');
+      await app.saveGistBackup(scopes, '', false, false, 'existing-id');
+      const payload =
+        gists.get('existing-id')?.files['star-manager-backup.json']?.content;
+      expect(payload).toContain('Backup note');
+      expect(payload).not.toContain(pixelPng);
+    } finally {
+      await app.close();
+    }
+  });
   it('keeps local edits available after an upload failure', async () => {
     const { service, failPatch } = serviceFixture();
     const app = createApplication(crypto.randomUUID(), { gistBackup: service });
