@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { AiBatch, AiBatchControl, AiBatchReview } from './ai-batch-types';
 import {
   aiActionInputSchema,
   aiSuggestionInputSchema,
@@ -111,6 +112,11 @@ export interface AiChat {
   targets(): Promise<AiTargets>;
   verifiedLink(projectId: string): Promise<string>;
   send(input: AiSendInput): Promise<AiOutcome>;
+  batch(id: string): Promise<AiBatch>;
+  controlBatch(input: AiBatchControl): Promise<AiBatch>;
+  reviewBatch(
+    input: AiBatchReview,
+  ): Promise<{ batch: AiBatch; applied: number }>;
   resolveSuggestion(input: AiSuggestionInput): Promise<AiSuggestion>;
   cancel(conversationId: string, turnId: string): Promise<void>;
   deleteTurn(conversationId: string, turnId: string): Promise<void>;

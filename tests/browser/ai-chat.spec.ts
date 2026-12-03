@@ -720,3 +720,228 @@ test('AI search, sync, verified links and reviewed changes reach the real local 
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
+
+test('reviews and saves a fixed batch through pause, worker restart, resume and cancellation', async ({
+  context,
+  extensionId,
+}) => {
+  const sent: string[] = [];
+  const deferred = new Map<string, () => void>();
+  const server = createServer(async (request, response) => {
+    let body = '';
+    for await (const chunk of request) body += String(chunk);
+    const project = body.match(/smoke\/(batch-[a-z])/)?.[1];
+    sent.push(project ?? 'plan');
+    const respond = () =>
+      response.writeHead(200, { 'Content-Type': 'application/json' }).end(
+        JSON.stringify({
+          choices: [
+            {
+              message: {
+                tool_calls: [
+                  {
+                    id: 'call_1',
+                    type: 'function',
+                    function: {
+                      name: project ? 'propose_record' : 'search_local',
+                      arguments: JSON.stringify(
+                        project === 'batch-b'
+                          ? { note: 'Unexpected field' }
+                          : project
+                            ? { explanation: `Reviewed ${project}` }
+                            : { sort: 'name-asc' },
+                      ),
+                    },
+                  },
+                ],
+              },
+              finish_reason: 'tool_calls',
+            },
+          ],
+        }),
+      );
+    if (project && ['batch-c', 'batch-d', 'batch-g'].includes(project))
+      deferred.set(project, respond);
+    else respond();
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string')
+      throw new Error('Expected fixture port');
+    const origin = `http://127.0.0.1:${address.port}`;
+    const page = await openChat(await context.newPage(), extensionId);
+    const manager = await context.newPage();
+    await manager.goto(`chrome-extension://${extensionId}/manager.html`);
+    const names = [
+      'batch-a',
+      'batch-b',
+      'batch-c',
+      'batch-d',
+      'batch-e',
+      'batch-f',
+    ];
+    let syncError = false;
+    await context.route('https://api.github.com/**', async (route) => {
+      const path = new URL(route.request().url()).pathname;
+      if (path === '/user')
+        await route.fulfill({ json: { id: 112, login: 'batch-account' } });
+      else if (path === '/user/starred') {
+        if (syncError) await route.fulfill({ status: 500 });
+        else
+          await route.fulfill({
+            json: names.map((name, index) => ({
+              starred_at: '2026-02-03T04:05:06Z',
+              repo: {
+                id: 90100 + index,
+                name,
+                owner: { login: 'smoke' },
+                description: 'Platform description',
+                topics: ['test'],
+                updated_at: '2026-01-01T00:00:00Z',
+              },
+            })),
+          });
+      } else {
+        throw new Error(`Unexpected platform request ${path}`);
+      }
+    });
+    await grantHost(context, extensionId, 'https://api.github.com/*');
+    await grantHost(context, extensionId, `${origin}/*`);
+    const token = manager.locator('#token-github');
+    await token.fill('fixture-platform-key');
+    await manager
+      .locator('form')
+      .filter({ has: token })
+      .getByRole('button', { name: 'Connect account', exact: true })
+      .click();
+    await expect
+      .poll(
+        async () => (await rpc(manager, { type: 'snapshot' })).projects.length,
+      )
+      .toBe(6);
+    const account = (await rpc(manager, { type: 'snapshot' })).accounts[0];
+    if (!account) throw new Error('Missing fixture account');
+    syncError = true;
+    await rpc(manager, { type: 'sync-account', accountId: account.id });
+
+    await createProfile(
+      page,
+      origin + '/v1/chat/completions',
+      'openai-chat',
+      'Batch fixture',
+    );
+    await page
+      .getByRole('combobox', { name: 'Active AI profile' })
+      .selectOption({ label: 'Batch fixture' });
+    await page
+      .getByRole('combobox', { name: 'Chat action' })
+      .selectOption('batch');
+    const prompt = 'Generate project explanations for all of my Stars';
+    await page
+      .getByRole('textbox', { name: 'Message', exact: true })
+      .fill(prompt);
+    await page.getByRole('button', { name: 'Find batch targets' }).click();
+    const batch = page.getByRole('region', { name: 'Batch organization' });
+    await expect(
+      batch.getByText('Waiting for send confirmation'),
+    ).toBeVisible();
+    await expect(batch).toContainText('6 matching projects');
+    await expect(batch).toContainText('batch-account');
+    await expect(batch).toContainText('Some sources may be missing projects');
+    expect(sent).toEqual(['plan']);
+
+    syncError = false;
+    names.push('batch-g');
+    await batch
+      .getByRole('button', { name: /Sync now.*batch-account/ })
+      .click();
+    await expect(batch).toContainText('Sync complete');
+    await batch.getByRole('button', { name: 'Recalculate scope' }).click();
+    await expect(batch).toContainText('7 matching projects');
+    await expect(
+      batch.getByText('smoke/batch-g', { exact: true }),
+    ).toBeVisible();
+    expect(sent).toEqual(['plan']);
+    await expect(
+      page.getByText(origin + '/v1/chat/completions').first(),
+    ).toBeVisible();
+    await batch.getByRole('button', { name: 'Confirm scope and send' }).click();
+    await expect.poll(() => deferred.has('batch-c')).toBe(true);
+    await batch.getByRole('button', { name: 'Pause batch' }).click();
+    await expect(batch).toContainText('Pausing after the current group');
+    deferred.get('batch-c')?.();
+    await expect(batch.getByText('Paused', { exact: true })).toBeVisible();
+    expect([...sent.slice(1)].sort()).toEqual([
+      'batch-a',
+      'batch-b',
+      'batch-c',
+    ]);
+    await expect(batch).toContainText('2 generated');
+    await expect(batch).toContainText('1 failed');
+
+    const project = (await rpc(manager, { type: 'snapshot' })).projects.find(
+      ({ repository }) => repository.name === 'batch-a',
+    );
+    if (!project) throw new Error('Missing fixture project');
+    expect(project.record.explanation).toBe('');
+    await batch
+      .getByText('Record change preview · smoke/batch-a', { exact: true })
+      .click();
+    await expect(batch.getByText('Reviewed batch-a')).toBeVisible();
+    await batch
+      .getByRole('checkbox', { name: 'Select preview for smoke/batch-a' })
+      .check();
+    await batch
+      .getByRole('button', { name: 'Save 1 selected previews' })
+      .click();
+    await expect(batch).toContainText('1 saved');
+    await batch
+      .getByRole('button', { name: 'Continue queued projects' })
+      .click();
+    await expect.poll(() => deferred.has('batch-d')).toBe(true);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('ServiceWorker.enable');
+    await cdp.send('ServiceWorker.stopAllWorkers');
+    await page.reload();
+    await page.getByRole('button', { name: prompt, exact: true }).click();
+    await expect(batch.getByText('Interrupted', { exact: true })).toBeVisible();
+    await expect(batch).toContainText('Request outcome unknown');
+    await expect(batch).toContainText('1 saved');
+    expect(sent.filter((item) => item === 'batch-d')).toHaveLength(1);
+    await batch
+      .getByRole('checkbox', { name: 'Select preview for smoke/batch-c' })
+      .check();
+    await batch
+      .getByRole('button', { name: 'Dismiss 1 selected previews' })
+      .click();
+    await expect(batch).toContainText('Suggestion dismissed.');
+    await batch
+      .getByRole('button', { name: 'Continue queued projects' })
+      .click();
+    await expect.poll(() => deferred.has('batch-g')).toBe(true);
+    await batch
+      .getByRole('button', { name: 'Cancel remaining requests' })
+      .click();
+    await expect(batch).toContainText('Request cancelled.');
+    expect([...sent.slice(1)].sort()).toEqual(names);
+
+    await manager.goto(
+      `chrome-extension://${extensionId}/manager.html?project=${project.id}`,
+    );
+    await expect(
+      manager.getByRole('textbox', {
+        name: 'Explanation',
+        exact: true,
+      }),
+    ).toHaveValue('Reviewed batch-a');
+    expect(
+      (await rpc(manager, { type: 'snapshot' })).projects
+        .filter(({ record }) => record.explanation)
+        .map(({ record }) => record.revision),
+    ).toEqual([1]);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

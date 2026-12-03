@@ -7,6 +7,7 @@ import {
   validateUniqueBackupScopes,
 } from './backup';
 import { aiStores, createAiChat, type AiDependencies } from './ai-chat';
+import { aiBatchStore } from './ai-batch';
 import { localSearchQuerySchema, searchSnapshot } from './local-search';
 import type {
   AccountSyncError,
@@ -156,7 +157,7 @@ async function loadSyncSchedule(tx: IDBTransaction): Promise<SyncSchedule> {
 
 function openDatabase(name: string): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name, 5);
+    const request = indexedDB.open(name, 6);
     request.onupgradeneeded = (event) => {
       const db = request.result;
       if (event.oldVersion === 0) {
@@ -172,6 +173,8 @@ function openDatabase(name: string): Promise<IDBDatabase> {
       if (event.oldVersion < 5)
         for (const store of aiStores)
           db.createObjectStore(store, { keyPath: 'id' });
+      if (event.oldVersion < 6)
+        db.createObjectStore(aiBatchStore, { keyPath: 'id' });
       const tx = request.transaction;
       if (!tx) throw new ApplicationError('storage');
       const repositories = tx.objectStore('repositories');

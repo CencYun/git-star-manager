@@ -24,6 +24,9 @@ export function createAiChatClient(
   return {
     grantAccess,
     targets: () => call({ type: 'ai-targets' }),
+    batch: (id) => call({ type: 'ai-batch', id }),
+    controlBatch: (input) => call({ type: 'ai-control-batch', input }),
+    reviewBatch: (input) => call({ type: 'ai-review-batch', input }),
     verifiedLink: (projectId) => call({ type: 'ai-verified-link', projectId }),
     async openProject(projectId) {
       const url = await call({ type: 'ai-verified-link', projectId });

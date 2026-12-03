@@ -11,6 +11,7 @@ import {
 } from '../application/ai-chat-types';
 import type { AiTargets } from '../application/ai-tools';
 import { AiActionCard, AiActionPicker, type AiDecision } from './ai-actions';
+import { AiBatchCard } from './ai-batch';
 import { applicationClient } from '../runtime/client';
 import { AiProfileEditor } from './ai-profile-editor';
 import { useConfirmation } from './confirmation';
@@ -79,15 +80,19 @@ function Turn({
           <p className="sm-ai-text">{turn.assistant}</p>
         </div>
       )}
-      {turn.action && (
-        <AiActionCard
-          action={turn.action}
-          targets={targets}
-          disabled={disabled}
-          onPick={onPick}
-          onOpen={onOpen}
-          onDecision={onDecision}
-        />
+      {turn.action?.kind === 'batch' ? (
+        <AiBatchCard id={turn.action.batchId} targets={targets} />
+      ) : (
+        turn.action && (
+          <AiActionCard
+            action={turn.action}
+            targets={targets}
+            disabled={disabled}
+            onPick={onPick}
+            onOpen={onOpen}
+            onDecision={onDecision}
+          />
+        )
       )}
       {turn.status === 'failed' && (
         <p className="sm-help">{t[aiErrorKey(new Error(turn.error))]}</p>
@@ -146,18 +151,20 @@ export function AiChatPage() {
   const hasTarget =
     !action ||
     action.kind === 'search' ||
-    (action.kind === 'sync'
-      ? targets?.accounts.some(
-          (account) =>
-            account.id === action.accountId &&
-            account.connected &&
-            account.starSyncAvailable,
-        )
-      : targets?.projects.some(
-          (project) =>
-            project.id === action.projectId &&
-            (action.kind !== 'open' || project.verified),
-        ));
+    (action.kind === 'batch'
+      ? action.fields.length > 0
+      : action.kind === 'sync'
+        ? targets?.accounts.some(
+            (account) =>
+              account.id === action.accountId &&
+              account.connected &&
+              account.starSyncAvailable,
+          )
+        : targets?.projects.some(
+            (project) =>
+              project.id === action.projectId &&
+              (action.kind !== 'open' || project.verified),
+          ));
   const target =
     running?.target ??
     (otherRequestRunning ? conversation?.turns.at(-1)?.target : profile);
@@ -634,7 +641,11 @@ export function AiChatPage() {
                     />
                   </div>
                   <p id="ai-context-help" className="sm-help">
-                    {action ? t.aiActionContextHelp : t.aiContextHelp}
+                    {action?.kind === 'batch'
+                      ? t.aiBatchComposeHelp
+                      : action
+                        ? t.aiActionContextHelp
+                        : t.aiContextHelp}
                   </p>
                   <div className="sm-button-row">
                     <Button
@@ -649,7 +660,7 @@ export function AiChatPage() {
                         !draft.trim()
                       }
                     >
-                      {t.aiSend}
+                      {action?.kind === 'batch' ? t.aiBatchPlan : t.aiSend}
                     </Button>
                     {(running || otherRequestRunning) && (
                       <Button onClick={cancel}>{t.aiCancelRequest}</Button>

@@ -611,9 +611,10 @@ async function handle(
     if (
       value &&
       typeof value === 'object' &&
-      'kind' in value &&
-      value.kind === 'suggest' &&
-      value.status === 'applied'
+      (('kind' in value &&
+        value.kind === 'suggest' &&
+        value.status === 'applied') ||
+        ('applied' in value && value.applied > 0))
     )
       notifyChanges();
     return value;

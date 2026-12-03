@@ -26,6 +26,7 @@ export class ApplicationError extends Error {
       | 'ai-key-target'
       | 'ai-secret'
       | 'ai-busy'
+      | 'ai-batch-profile'
       | 'ai-interrupted'
       | 'ai-redirect'
       | 'ai-stream-truncated'

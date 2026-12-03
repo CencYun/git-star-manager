@@ -309,7 +309,10 @@ export function LocalSearchSummary({
   snapshot,
 }: {
   state: Pick<SearchState, 'loading' | 'error'> & {
-    result: Omit<LocalSearchResult, 'projects'> | null;
+    result: Pick<
+      LocalSearchResult,
+      'query' | 'total' | 'coverage' | 'completeness'
+    > | null;
   };
   snapshot: {
     accounts: readonly Pick<PlatformAccount, 'id' | 'login'>[];

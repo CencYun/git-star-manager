@@ -1,5 +1,10 @@
 import { z } from 'zod';
 import {
+  aiBatchControlSchema,
+  aiBatchReviewSchema,
+  type AiBatch,
+} from '../application/ai-batch-types';
+import {
   aiId,
   aiProfileInputSchema,
   aiRevision,
@@ -73,6 +78,17 @@ const aiMessageSchema = z.discriminatedUnion('type', [
     type: z.literal('ai-delete-conversation'),
     conversationId,
   }),
+  z.strictObject({ channel, type: z.literal('ai-batch'), id: aiId }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-control-batch'),
+    input: aiBatchControlSchema,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-review-batch'),
+    input: aiBatchReviewSchema,
+  }),
   z.strictObject({ channel, type: z.literal('ai-clear-history') }),
 ]);
 
@@ -82,6 +98,9 @@ type WithoutChannel<T> = T extends { channel: typeof CHANNEL }
 export type AiRequest = WithoutChannel<z.input<typeof aiMessageSchema>>;
 
 export interface AiResponseValues {
+  'ai-batch': AiBatch;
+  'ai-control-batch': AiBatch;
+  'ai-review-batch': { batch: AiBatch; applied: number };
   'ai-profiles': AiProfile[];
   'ai-targets': AiTargets;
   'ai-verified-link': string;
@@ -110,6 +129,12 @@ export function isAiMessage(raw: unknown): boolean {
 export async function handleAiMessage(raw: unknown, chat: AiChat) {
   const message = validated(aiMessageSchema, raw);
   switch (message.type) {
+    case 'ai-batch':
+      return chat.batch(message.id);
+    case 'ai-control-batch':
+      return chat.controlBatch(message.input);
+    case 'ai-review-batch':
+      return chat.reviewBatch(message.input);
     case 'ai-targets':
       return chat.targets();
     case 'ai-verified-link':

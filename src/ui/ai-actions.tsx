@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { aiBatchFields } from '../application/ai-batch-types';
 import type {
   AiSendInput,
   AiSuggestionInput,
@@ -7,6 +8,7 @@ import {
   aiProjectContextFields,
   type AiActionResult,
   type AiProjectRef,
+  type AiSuggestion,
   type AiTargets,
 } from '../application/ai-tools';
 import { applicationClient } from '../runtime/client';
@@ -21,6 +23,7 @@ export type AiDecision = Omit<AiSuggestionInput, 'conversationId' | 'turnId'>;
 const modeLabels = {
   text: 'aiModeText',
   search: 'aiModeSearch',
+  batch: 'aiModeBatch',
   view: 'aiModeView',
   suggest: 'aiModeSuggest',
   sync: 'aiModeSync',
@@ -34,6 +37,8 @@ function newAction(mode: string): Action {
   switch (mode) {
     case 'search':
       return { kind: 'search' };
+    case 'batch':
+      return { kind: 'batch', fields: ['explanation'] };
     case 'sync':
       return { kind: 'sync', accountId: '' };
     case 'view':
@@ -55,7 +60,9 @@ export function AiActionPicker({
   disabled: boolean;
 }) {
   const { t } = useUI();
-  const accountIds = action?.kind === 'search' ? (action.accountIds ?? []) : [];
+  const searches =
+    action?.kind === 'search' || action?.kind === 'batch' ? action : null;
+  const accountIds = searches?.accountIds ?? [];
   return (
     <>
       <div className="sm-field">
@@ -73,7 +80,7 @@ export function AiActionPicker({
           ))}
         </select>
       </div>
-      {action?.kind === 'search' && (
+      {searches && (
         <>
           {targets?.accounts.length ? (
             <details className="sm-search-fields">
@@ -96,7 +103,7 @@ export function AiActionPicker({
                           ? [...accountIds, account.id]
                           : accountIds.filter((id) => id !== account.id);
                         onChange({
-                          kind: 'search',
+                          ...searches,
                           accountIds: next.length ? next : undefined,
                         });
                       }}
@@ -109,6 +116,33 @@ export function AiActionPicker({
           ) : null}
           <p className="sm-help">{t.aiSearchPrivacy}</p>
         </>
+      )}
+      {action?.kind === 'batch' && (
+        <fieldset className="sm-search-fields">
+          <legend>{t.aiBatchOutputFields}</legend>
+          <div className="sm-search-field-list">
+            {aiBatchFields.map((field) => (
+              <label key={field}>
+                <input
+                  type="checkbox"
+                  disabled={disabled}
+                  checked={action.fields.includes(field)}
+                  onChange={(event) =>
+                    onChange({
+                      ...action,
+                      fields: event.target.checked
+                        ? [...action.fields, field]
+                        : action.fields.filter(
+                            (selected) => selected !== field,
+                          ),
+                    })
+                  }
+                />
+                {fieldLabel(field, t)}
+              </label>
+            ))}
+          </div>
+        </fieldset>
       )}
       {action?.kind === 'sync' && (
         <div className="sm-field">
@@ -173,7 +207,7 @@ export function AiActionPicker({
   );
 }
 
-function ProjectRef({ project }: { project: AiProjectRef }) {
+export function ProjectRef({ project }: { project: AiProjectRef }) {
   const { t } = useUI();
   return (
     <div>
@@ -186,7 +220,7 @@ function ProjectRef({ project }: { project: AiProjectRef }) {
   );
 }
 
-function SyncButton({
+export function SyncButton({
   id,
   login,
   disabled,
@@ -239,7 +273,7 @@ export function AiActionCard({
   onOpen,
   onDecision,
 }: {
-  action: AiActionResult;
+  action: Exclude<AiActionResult, { kind: 'batch' }>;
   targets: AiTargets | null;
   disabled: boolean;
   onPick(projectId: string): void;
@@ -348,8 +382,6 @@ export function AiActionCard({
       contextRevision: action.contextRevision,
     });
   }
-  const format = (value: string | string[]) =>
-    (Array.isArray(value) ? value.join(', ') : value) || t.searchNone;
   return (
     <section className="sm-ai-stack" aria-label={t.aiSuggestionPreview}>
       <h3 ref={previewHeading} tabIndex={-1}>
@@ -359,25 +391,7 @@ export function AiActionCard({
       <Notice>{t[statusLabels[action.status]]}</Notice>
       {changes && (
         <>
-          <p className="sm-help">
-            {t.aiRecordVersion} {action.revision}
-          </p>
-          {(['note', 'explanation', 'tags'] as const).map((field) => {
-            const change = changes[field];
-            return (
-              change && (
-                <section className="sm-ai-request-target" key={field}>
-                  <h4>{fieldLabel(field, t)}</h4>
-                  <dl>
-                    <dt className="sm-help">{t.aiCurrentValue}</dt>
-                    <dd className="sm-ai-text">{format(change.before)}</dd>
-                    <dt className="sm-help">{t.aiProposedValue}</dt>
-                    <dd className="sm-ai-text">{format(change.after)}</dd>
-                  </dl>
-                </section>
-              )
-            );
-          })}
+          <RecordChanges suggestion={action} />
           <div className="sm-button-row">
             <Button
               variant="primary"
@@ -399,5 +413,43 @@ export function AiActionCard({
         </>
       )}
     </section>
+  );
+}
+
+export function RecordChanges({
+  suggestion,
+  batch = false,
+}: {
+  suggestion: AiSuggestion;
+  batch?: boolean;
+}) {
+  const { t } = useUI();
+  if (!('changes' in suggestion)) return null;
+  const format = (value: string | string[]) =>
+    (Array.isArray(value) ? value.join(', ') : value) || t.searchNone;
+  return (
+    <>
+      <p className="sm-help">
+        {t.aiRecordVersion} {suggestion.revision}
+      </p>
+      {aiBatchFields.map((field) => {
+        const change = suggestion.changes[field];
+        return (
+          change && (
+            <section className="sm-ai-request-target" key={field}>
+              <h4>{fieldLabel(field, t)}</h4>
+              <dl>
+                <dt className="sm-help">
+                  {batch ? t.aiBatchPreviousValue : t.aiCurrentValue}
+                </dt>
+                <dd className="sm-ai-text">{format(change.before)}</dd>
+                <dt className="sm-help">{t.aiProposedValue}</dt>
+                <dd className="sm-ai-text">{format(change.after)}</dd>
+              </dl>
+            </section>
+          )
+        );
+      })}
+    </>
   );
 }

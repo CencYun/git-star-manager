@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { aiBatchFieldsSchema } from './ai-batch-types';
 import {
   localSearchConditionsSchema,
   searchAccountIdsSchema,
@@ -19,6 +20,11 @@ export const aiActionInputSchema = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('search'),
     accountIds: searchAccountIdsSchema.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('batch'),
+    accountIds: searchAccountIdsSchema.optional(),
+    fields: aiBatchFieldsSchema,
   }),
   z.strictObject({ kind: z.literal('suggest'), projectId: z.uuid() }),
   z.strictObject({
@@ -67,6 +73,11 @@ export const searchTool = tool(
   'Translate the user request into exact local Star search conditions. Use text for the main keywords (all whitespace-separated terms must match). Use keywordExpansions for up to eight alternative keyword phrases (OR). Use only filters requested by the user. Do not return any projects or guesses: the application will run the query.',
   localSearchConditionsSchema,
 );
+
+export const batchSearchTool = {
+  ...searchTool,
+  description: `${searchTool.description} The request describes a batch edit. Extract only the target criteria. Do not use words like “all”, or the requested edit, as keywords. Put explicit tags in tags. Use no text or tags when the user wants all projects in scope.`,
+};
 
 export const recordSuggestionSchema = recordFieldsSchema
   .partial()
@@ -176,6 +187,7 @@ export type AiSuggestion = {
 );
 
 export type AiActionResult =
+  | { kind: 'batch'; batchId: string }
   | { kind: 'search'; result: AiSearchResult }
   | { kind: 'view'; project: AiProjectRef }
   | { kind: 'open'; project: AiProjectRef }
