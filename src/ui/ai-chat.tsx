@@ -302,7 +302,10 @@ export function AiChatPage() {
         ? 'aiClearHistoryConfirm'
         : scope === 'conversation'
           ? 'aiDeleteConversationConfirm'
-          : 'aiDeleteTurnConfirm';
+          : conversation?.turns.find((turn) => turn.id === id)?.action?.kind ===
+              'batch'
+            ? 'aiDeleteBatchTurnConfirm'
+            : 'aiDeleteTurnConfirm';
     if (!(await confirm(t[key]))) return;
     await doAction(async () => {
       if (scope === 'all') {

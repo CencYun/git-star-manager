@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type { AiTarget } from './ai-chat-types';
 import type { AiProjectRef, AiSuggestion } from './ai-tools';
+import { localSearchConditionsSchema } from './local-search';
 import type { LocalSearchResult, RecordFields } from './types';
 import type { ApplicationError } from './validation';
 
@@ -20,11 +21,18 @@ export const aiBatchFieldsSchema = z
   .max(aiBatchFields.length)
   .transform((fields) => [...new Set(fields)]);
 
-export const aiBatchControlSchema = z.strictObject({
-  id: z.uuid(),
-  scopeRevision: z.uuid(),
-  command: z.enum(['start', 'refresh', 'pause', 'resume', 'cancel']),
-});
+const batchCommand = z.strictObject({ id: z.uuid(), scopeRevision: z.uuid() });
+export const aiBatchControlSchema = z.discriminatedUnion('command', [
+  batchCommand.extend({
+    command: z.enum(['start', 'pause', 'resume', 'cancel']),
+  }),
+  batchCommand.extend({
+    command: z.literal('refresh'),
+    localScope: z
+      .strictObject({ tags: localSearchConditionsSchema.shape.tags })
+      .optional(),
+  }),
+]);
 export const aiBatchReviewSchema = z.strictObject({
   id: z.uuid(),
   previewIds: z.array(z.uuid()).min(1),
@@ -56,6 +64,11 @@ export interface AiBatch {
 
 export type AiBatchItem = { project: AiProjectRef } & (
   | { status: 'queued' | 'running' | 'cancelled' | 'interrupted' }
-  | { status: 'generated'; previewId: string; suggestion: AiSuggestion }
+  | {
+      status: 'generated';
+      previewId: string;
+      suggestion: AiSuggestion;
+      contextChanged?: true;
+    }
   | { status: 'failed'; error: ApplicationError['code'] }
 );

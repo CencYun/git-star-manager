@@ -9,7 +9,11 @@ import {
 
 const apps: ReturnType<typeof createApplication>[] = [];
 const token = 'fixture-account-token';
-function fixture(requestText: AiTextProvider, names = ['first', 'second']) {
+function fixture(
+  requestText: AiTextProvider,
+  names = ['first', 'second'],
+  canAccess = async () => true,
+) {
   const db = crypto.randomUUID();
   const credentials = new Map<string, string>();
   let outage = false;
@@ -35,7 +39,7 @@ function fixture(requestText: AiTextProvider, names = ['first', 'second']) {
   };
   function open() {
     const app = createApplication(db, {
-      ai: { canAccess: async () => true, requestText },
+      ai: { canAccess, requestText },
       adapters: { github, gitee: github },
       credentials: {
         get: async (id) => credentials.get(id) ?? null,
@@ -261,7 +265,12 @@ it('pauses between groups and preserves both partial results and confirmed chang
       return { name: 'search_local', input: { sort: 'name-asc' } };
     const item = messages[0]?.content.match(/tools\/(\w+)/)?.[1] ?? '';
     sent.push(item);
-    if (['a', 'b', 'c'].includes(item)) await firstGroup.promise;
+    if (['a', 'b', 'c'].includes(item)) {
+      signal.addEventListener('abort', () => firstGroup.resolve(), {
+        once: true,
+      });
+      await firstGroup.promise;
+    }
     if (item === 'b')
       return { name: 'propose_record', input: { note: 'Unrequested field' } };
     if (item === 'd') {
@@ -360,6 +369,8 @@ it('recovers durable previews and saved records without replaying interrupted re
     decision: 'apply',
     previewIds: [preview.previewId],
   });
+  const observingApp = open();
+  expect((await observingApp.aiChat.batch(id)).status).toBe('running');
   await app.close();
 
   const reopened = open();
@@ -472,15 +483,29 @@ it('blocks stale output both during generation and at confirmation, and lets the
     { note: 'Later note', explanation: 'Later explanation', tags: [] },
     0,
   );
-  const previewIds = [alreadyStale.previewId, pending.previewId];
   expect(
-    (await app.aiChat.reviewBatch({ id, decision: 'apply', previewIds }))
-      .applied,
+    (
+      await app.aiChat.reviewBatch({
+        id,
+        decision: 'apply',
+        previewIds: [pending.previewId],
+      })
+    ).applied,
   ).toBe(0);
-  expect((await app.aiChat.batch(id)).items).toMatchObject([
-    { suggestion: { status: 'stale' } },
-    { suggestion: { status: 'stale' } },
-  ]);
+  const [firstRefreshed, secondRefreshed] = (await app.aiChat.batch(id)).items;
+  if (
+    firstRefreshed?.status !== 'generated' ||
+    secondRefreshed?.status !== 'generated'
+  )
+    throw new Error('Missing refreshed previews');
+  expect(firstRefreshed.suggestion).toMatchObject({
+    status: 'stale',
+    changes: { explanation: { before: 'Newer explanation' } },
+  });
+  expect(secondRefreshed.suggestion).toMatchObject({
+    status: 'stale',
+    changes: { explanation: { before: 'Later explanation' } },
+  });
   expect(
     (await app.search({ sort: 'name-asc' })).projects.map(({ record }) => [
       record.note,
@@ -490,11 +515,148 @@ it('blocks stale output both during generation and at confirmation, and lets the
     ['Newer note', 'Newer explanation'],
     ['Later note', 'Later explanation'],
   ]);
+  await expect(
+    app.aiChat.reviewBatch({
+      id,
+      decision: 'apply',
+      previewIds: [pending.previewId],
+    }),
+  ).rejects.toThrow('not-found');
+  await app.aiChat.reviewBatch({
+    id,
+    decision: 'dismiss',
+    previewIds: [firstRefreshed.previewId],
+  });
   expect(
-    (await app.aiChat.reviewBatch({ id, decision: 'dismiss', previewIds }))
-      .batch.items,
+    (
+      await app.aiChat.reviewBatch({
+        id,
+        decision: 'apply',
+        previewIds: [secondRefreshed.previewId],
+      })
+    ).batch.items,
   ).toMatchObject([
     { suggestion: { status: 'dismissed' } },
-    { suggestion: { status: 'dismissed' } },
+    { suggestion: { status: 'applied' } },
   ]);
+  expect(
+    (await app.search({ sort: 'name-asc' })).projects.map(({ record }) => [
+      record.note,
+      record.explanation,
+    ]),
+  ).toEqual([
+    ['Newer note', 'Newer explanation'],
+    ['Later note', 'Older model suggestion'],
+  ]);
+});
+
+it('stops at the pinned profile version and deletes previews with their conversation', async () => {
+  const provider = vi.fn<AiTextProvider>(async () => ({
+    name: 'search_local',
+    input: {},
+  }));
+  const { app } = fixture(provider);
+  const account = await app.connectAccount('github', token);
+  const { batch, profile } = await plan(app, account.id);
+  const edited = await app.aiChat.saveProfile({
+    ...profileInput,
+    edit: { id: profile.id, revision: profile.revision },
+    endpoint: 'https://changed.example.test/api',
+  });
+  await app.aiChat.controlBatch({
+    id: batch.id,
+    scopeRevision: batch.scopeRevision,
+    command: 'start',
+  });
+  await vi.waitFor(async () =>
+    expect(await app.aiChat.batch(batch.id)).toMatchObject({
+      status: 'paused',
+      error: 'ai-batch-profile',
+      target: { endpoint: profile.endpoint },
+    }),
+  );
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(edited.endpoint).not.toBe(profile.endpoint);
+  await app.aiChat.deleteConversation(batch.id);
+  await expect(app.aiChat.batch(batch.id)).rejects.toThrow('not-found');
+  expect((await app.search({})).total).toBe(2);
+});
+
+it('uses explicit local tags instead of a model filter before the scope is accepted', async () => {
+  const provider = vi.fn<AiTextProvider>(async () => ({
+    name: 'search_local',
+    input: { tags: ['research'], hasExplanation: false },
+  }));
+  const { app } = fixture(provider);
+  const account = await app.connectAccount('github', token);
+  const [first, second] = (await app.search({ sort: 'name-asc' })).projects;
+  if (!first || !second) throw new Error('Missing fixture projects');
+  await app.saveRecord(
+    first.id,
+    { note: '', explanation: 'Already researched', tags: ['research'] },
+    0,
+  );
+  await app.saveRecord(
+    second.id,
+    { note: '', explanation: '', tags: ['research'] },
+    0,
+  );
+  const { batch } = await plan(app, account.id);
+  expect(batch.scope.total).toBe(1);
+  const corrected = await app.aiChat.controlBatch({
+    id: batch.id,
+    scopeRevision: batch.scopeRevision,
+    command: 'refresh',
+    localScope: { tags: ['research'] },
+  });
+  expect(corrected.items.map(({ project }) => project.id)).toEqual(
+    expect.arrayContaining([first.id, second.id]),
+  );
+  expect(corrected.scope.total).toBe(2);
+  expect(corrected.scope.query.hasExplanation).toBeUndefined();
+  expect(corrected.scope.query.accountIds).toEqual([account.id]);
+  expect(provider).toHaveBeenCalledTimes(1);
+});
+
+it('continues projects that had not reached their dispatch checkpoint when the app closed', async () => {
+  const permission = Promise.withResolvers<boolean>();
+  let hold = false;
+  let permissionChecks = 0;
+  const provider = vi.fn<AiTextProvider>(
+    async (_target, _key, _messages, _signal, _emit, tool) =>
+      tool?.name === 'search_local'
+        ? { name: 'search_local', input: {} }
+        : {
+            name: 'propose_record',
+            input: { explanation: 'Generated explanation' },
+          },
+  );
+  const { app, open } = fixture(provider, ['a', 'b', 'c'], async () => {
+    if (hold && ++permissionChecks > 1) return permission.promise;
+    return true;
+  });
+  const account = await app.connectAccount('github', token);
+  const { batch } = await plan(app, account.id);
+  const { id, scopeRevision } = batch;
+  hold = true;
+  await app.aiChat.controlBatch({ id, scopeRevision, command: 'start' });
+  await vi.waitFor(() => expect(permissionChecks).toBe(4));
+  expect((await app.aiChat.batch(id)).items.map((item) => item.status)).toEqual(
+    ['queued', 'queued', 'queued'],
+  );
+  const closing = app.close();
+  permission.resolve(true);
+  await closing;
+  expect(provider).toHaveBeenCalledTimes(1);
+  const reopened = open();
+  expect((await reopened.aiChat.batch(id)).status).toBe('interrupted');
+  hold = false;
+  await reopened.aiChat.controlBatch({ id, scopeRevision, command: 'resume' });
+  await vi.waitFor(async () =>
+    expect((await reopened.aiChat.batch(id)).status).toBe('finished'),
+  );
+  expect(
+    (await reopened.aiChat.batch(id)).items.map((item) => item.status),
+  ).toEqual(['generated', 'generated', 'generated']);
+  expect(provider).toHaveBeenCalledTimes(4);
 });

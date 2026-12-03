@@ -13,6 +13,7 @@ import { aiErrorKey, type TranslationKey } from './i18n';
 import { fieldLabel, LocalSearchSummary } from './local-search';
 import { Button, Loading, Notice } from './primitives';
 import { useUI } from './provider';
+import { projectScopeLabel } from './recent-projects';
 
 const chat = applicationClient.aiChat;
 const taskLabels = {
@@ -63,17 +64,24 @@ export function AiBatchCard({
     if (working) return;
     let stopped = false;
     let timer: number | undefined;
+    let failedReads = 0;
     async function read() {
       window.clearTimeout(timer);
       const request = ++activeRead.current;
       try {
         const next = await chat.batch(id);
         if (stopped || request !== activeRead.current) return;
+        failedReads = 0;
         setBatch(next);
         if (inProgress(next)) timer = window.setTimeout(() => void read(), 750);
       } catch (cause) {
-        if (!stopped && request === activeRead.current)
-          setError(aiErrorKey(cause));
+        if (stopped || request !== activeRead.current) return;
+        const failure = aiErrorKey(cause);
+        if (failure !== 'aiNotFoundError' && failedReads++ < 2) {
+          timer = window.setTimeout(() => void read(), 750);
+        } else {
+          setError(failure);
+        }
       }
     }
     void read();
@@ -110,7 +118,7 @@ export function AiBatchCard({
     .filter((item) => item.status === 'generated')
     .filter((item) => 'changes' in item.suggestion);
   const chosen = selectable.filter((item) => selected.has(item.previewId));
-  const toApply = chosen.filter((item) => item.suggestion.status === 'pending');
+  const toApply = chosen.filter((item) => !item.contextChanged);
   const counts = { generated: 0, failed: 0, applied: 0 };
   for (const item of batch.items) {
     if (item.status === 'failed') counts.failed++;
@@ -120,11 +128,17 @@ export function AiBatchCard({
     }
   }
 
-  function control(command: AiBatchControl['command']) {
+  function control(command: AiBatchControl['command'], tags?: string[]) {
     if (!batch) return;
     const { scopeRevision } = batch;
     void act(async () =>
-      setBatch(await chat.controlBatch({ id, scopeRevision, command })),
+      setBatch(
+        await chat.controlBatch(
+          command === 'refresh' && tags
+            ? { id, scopeRevision, command, localScope: { tags } }
+            : { id, scopeRevision, command },
+        ),
+      ),
     );
   }
   function review(decision: AiBatchReview['decision']) {
@@ -157,6 +171,41 @@ export function AiBatchCard({
       {awaitingSend && (
         <>
           <p className="sm-help">{t.aiBatchSendHelp}</p>
+          <details className="sm-search-fields">
+            <summary>{t.aiBatchEditScope}</summary>
+            <form
+              key={batch.scopeRevision}
+              className="sm-ai-stack"
+              onSubmit={(event) => {
+                event.preventDefault();
+                const tags = new FormData(event.currentTarget).get('tags');
+                if (typeof tags === 'string')
+                  control(
+                    'refresh',
+                    tags
+                      .split(',')
+                      .map((value) => value.trim())
+                      .filter(Boolean),
+                  );
+              }}
+            >
+              <label className="sm-field">
+                {t.filterTags}
+                <input
+                  name="tags"
+                  defaultValue={scope.query.tags.join(', ')}
+                  placeholder={t.tagsPlaceholder}
+                  disabled={working}
+                />
+              </label>
+              <p className="sm-help">{t.aiBatchLocalScopeHelp}</p>
+              <div>
+                <Button type="submit" disabled={working}>
+                  {t.aiBatchUseLocalScope}
+                </Button>
+              </div>
+            </form>
+          </details>
           {scope.completeness.incomplete && (
             <div className="sm-ai-stack">
               <Notice>{t.aiBatchIncomplete}</Notice>
@@ -293,13 +342,25 @@ export function AiBatchCard({
               )}
               {item.status === 'generated' && (
                 <>
-                  <p>{t[reviewLabels[item.suggestion.status]]}</p>
+                  <p>
+                    {
+                      t[
+                        item.contextChanged &&
+                        item.suggestion.status === 'stale'
+                          ? 'aiBatchContextChanged'
+                          : reviewLabels[item.suggestion.status]
+                      ]
+                    }
+                  </p>
                   {'changes' in item.suggestion && (
                     <details className="sm-search-fields">
                       <summary>
                         {t.aiSuggestionPreview} · {item.project.path}
                       </summary>
-                      <RecordChanges suggestion={item.suggestion} batch />
+                      <RecordChanges
+                        suggestion={item.suggestion}
+                        batch={Boolean(item.contextChanged)}
+                      />
                     </details>
                   )}
                   {'changes' in item.suggestion && (
@@ -320,7 +381,7 @@ export function AiBatchCard({
                       />
                       {t.aiBatchSelectProject.replace(
                         '{project}',
-                        item.project.path,
+                        `${item.project.path} · ${t[item.project.platform]} · ${projectScopeLabel(item.project.scope, t)}`,
                       )}
                     </label>
                   )}

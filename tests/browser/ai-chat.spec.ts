@@ -749,7 +749,7 @@ test('reviews and saves a fixed batch through pause, worker restart, resume and 
                           ? { note: 'Unexpected field' }
                           : project
                             ? { explanation: `Reviewed ${project}` }
-                            : { sort: 'name-asc' },
+                            : { sort: 'name-asc', hasExplanation: false },
                       ),
                     },
                   },
@@ -862,6 +862,11 @@ test('reviews and saves a fixed batch through pause, worker restart, resume and 
     await expect(
       batch.getByText('smoke/batch-g', { exact: true }),
     ).toBeVisible();
+    await expect(batch).toContainText('Has explanation');
+    await batch.getByText('Edit local scope', { exact: true }).click();
+    await batch.getByRole('button', { name: 'Use this local scope' }).click();
+    await expect(batch).not.toContainText('Has explanation');
+    await expect(batch).toContainText('7 matching projects');
     expect(sent).toEqual(['plan']);
     await expect(
       page.getByText(origin + '/v1/chat/completions').first(),
@@ -889,20 +894,44 @@ test('reviews and saves a fixed batch through pause, worker restart, resume and 
       .getByText('Record change preview · smoke/batch-a', { exact: true })
       .click();
     await expect(batch.getByText('Reviewed batch-a')).toBeVisible();
+    await rpc(manager, {
+      type: 'save-record',
+      projectId: project.id,
+      expectedRevision: project.record.revision,
+      fields: {
+        note: 'Keep this note',
+        explanation: 'My newer explanation',
+        tags: [],
+      },
+    });
     await batch
       .getByRole('checkbox', { name: 'Select preview for smoke/batch-a' })
       .check();
+    await batch.getByRole('button', { name: 'Save selected (1)' }).click();
+    await expect(
+      batch.getByText('My newer explanation', { exact: true }),
+    ).toBeVisible();
+    await expect(batch).toContainText('0 saved');
     await batch
-      .getByRole('button', { name: 'Save 1 selected previews' })
-      .click();
+      .getByRole('checkbox', { name: /Select preview for smoke\/batch-a/ })
+      .check();
+    await batch.getByRole('button', { name: 'Save selected (1)' }).click();
     await expect(batch).toContainText('1 saved');
     await batch
       .getByRole('button', { name: 'Continue queued projects' })
       .click();
-    await expect.poll(() => deferred.has('batch-d')).toBe(true);
+    await expect
+      .poll(
+        () =>
+          sent.filter((item) =>
+            ['batch-d', 'batch-e', 'batch-f'].includes(item),
+          ).length,
+      )
+      .toBe(3);
     const cdp = await context.newCDPSession(page);
     await cdp.send('ServiceWorker.enable');
     await cdp.send('ServiceWorker.stopAllWorkers');
+    await expect(batch.getByText('Interrupted', { exact: true })).toBeVisible();
     await page.reload();
     await page.getByRole('button', { name: prompt, exact: true }).click();
     await expect(batch.getByText('Interrupted', { exact: true })).toBeVisible();
@@ -912,9 +941,7 @@ test('reviews and saves a fixed batch through pause, worker restart, resume and 
     await batch
       .getByRole('checkbox', { name: 'Select preview for smoke/batch-c' })
       .check();
-    await batch
-      .getByRole('button', { name: 'Dismiss 1 selected previews' })
-      .click();
+    await batch.getByRole('button', { name: 'Dismiss selected (1)' }).click();
     await expect(batch).toContainText('Suggestion dismissed.');
     await batch
       .getByRole('button', { name: 'Continue queued projects' })
@@ -938,8 +965,8 @@ test('reviews and saves a fixed batch through pause, worker restart, resume and 
     expect(
       (await rpc(manager, { type: 'snapshot' })).projects
         .filter(({ record }) => record.explanation)
-        .map(({ record }) => record.revision),
-    ).toEqual([1]);
+        .map(({ record }) => [record.revision, record.note]),
+    ).toEqual([[2, 'Keep this note']]);
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -464,6 +464,8 @@ export const en = {
     'Permanently delete this conversation from the browser?',
   aiDeleteTurn: 'Delete turn',
   aiDeleteTurnConfirm: 'Delete this question and its reply from local history?',
+  aiDeleteBatchTurnConfirm:
+    'Delete this turn and its batch task, including queued projects and previews?',
   aiHistoryDeleted: 'Local history removed.',
   aiConversation: 'Conversation',
   aiRequestTarget: 'Request target',
@@ -487,6 +489,10 @@ export const en = {
     'Some sources may be missing projects. You can finish syncing, then recalculate the scope before sending.',
   aiBatchStart: 'Confirm scope and send',
   aiBatchRefresh: 'Recalculate scope',
+  aiBatchEditScope: 'Edit local scope',
+  aiBatchLocalScopeHelp:
+    'Use comma-separated tags to replace the suggested search conditions. Leave tags empty to include all active Stars in the selected accounts.',
+  aiBatchUseLocalScope: 'Use this local scope',
   aiBatchPause: 'Pause batch',
   aiBatchResume: 'Continue queued projects',
   aiBatchCancel: 'Cancel remaining requests',
@@ -504,7 +510,9 @@ export const en = {
   aiBatchGenerated: 'Generated',
   aiBatchPending: 'Awaiting review',
   aiBatchStale:
-    'Conflict. The project or record changed. Start a new batch to generate a preview from the latest data.',
+    'Conflict. The record changed. Review the refreshed values and select the preview again to save it.',
+  aiBatchContextChanged:
+    'Conflict. The repository details or account scope changed. Create a new batch to use the latest project data.',
   aiBatchScopeConflict: 'The project was deleted or its account scope changed.',
   aiBatchApplied: 'Saved to record',
   aiBatchPreviousValue: 'Value at generation',
@@ -513,8 +521,8 @@ export const en = {
   aiBatchSavedCount: '{count} saved',
   aiBatchSelectProject: 'Select preview for {project}',
   aiBatchSelectAll: 'Select all reviewable previews',
-  aiBatchApply: 'Save {count} selected previews',
-  aiBatchDismiss: 'Dismiss {count} selected previews',
+  aiBatchApply: 'Save selected ({count})',
+  aiBatchDismiss: 'Dismiss selected ({count})',
   aiBatchProfileError:
     'The original model profile version is unavailable. Create a new batch to use an updated profile.',
   aiModeView: 'Ask about project',
@@ -1042,6 +1050,8 @@ const zh: Record<keyof typeof en, string> = {
   aiDeleteConversationConfirm: '从此浏览器永久删除这段会话？',
   aiDeleteTurn: '删除此轮',
   aiDeleteTurnConfirm: '从本地历史删除此问题及其回复？',
+  aiDeleteBatchTurnConfirm:
+    '删除此轮对话及其批量任务，包括排队中的项目和预览？',
   aiHistoryDeleted: '所选本地历史已删除。',
   aiConversation: '对话',
   aiRequestTarget: '请求目标',
@@ -1064,6 +1074,10 @@ const zh: Record<keyof typeof en, string> = {
   aiBatchIncomplete: '部分来源的项目可能尚未同步。可以先同步，再重新计算范围。',
   aiBatchStart: '确认范围并发送',
   aiBatchRefresh: '重新计算范围',
+  aiBatchEditScope: '编辑本地范围',
+  aiBatchLocalScopeHelp:
+    '用逗号分隔的标签替换模型建议的检索条件。留空会包含所选账号范围内的全部有效 Star。',
+  aiBatchUseLocalScope: '使用此本地范围',
   aiBatchPause: '暂停批量任务',
   aiBatchResume: '继续处理排队项目',
   aiBatchCancel: '取消剩余请求',
@@ -1081,7 +1095,9 @@ const zh: Record<keyof typeof en, string> = {
   aiBatchGenerated: '已生成',
   aiBatchPending: '待确认',
   aiBatchStale:
-    '发生冲突。项目或记录已更新。如需按最新内容生成，请发起新任务。',
+    '发生冲突，记录已更新。请核对刷新后的值，再重新选择此预览并写入。',
+  aiBatchContextChanged:
+    '发生冲突，仓库信息或账号范围已更新。请重新发起批量任务以使用最新项目数据。',
   aiBatchScopeConflict: '项目已删除或账号范围已变更。',
   aiBatchApplied: '已写入记录',
   aiBatchPreviousValue: '生成时的值',

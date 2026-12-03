@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { recordFieldsSchema } from '../application/validation';
 import { aiBatchFields } from '../application/ai-batch-types';
 import type {
   AiSendInput,
@@ -18,6 +19,7 @@ import { Button, Notice } from './primitives';
 import { useUI } from './provider';
 import { projectScopeLabel } from './recent-projects';
 
+const recordFieldNames = recordFieldsSchema.keyof().options;
 type Action = AiSendInput['action'];
 export type AiDecision = Omit<AiSuggestionInput, 'conversationId' | 'turnId'>;
 const modeLabels = {
@@ -432,7 +434,7 @@ export function RecordChanges({
       <p className="sm-help">
         {t.aiRecordVersion} {suggestion.revision}
       </p>
-      {aiBatchFields.map((field) => {
+      {recordFieldNames.map((field) => {
         const change = suggestion.changes[field];
         return (
           change && (

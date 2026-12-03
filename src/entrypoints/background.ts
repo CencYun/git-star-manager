@@ -8,6 +8,7 @@ import {
   type GistBackupStorage,
 } from '../platform/gist-backup';
 import { z } from 'zod';
+import { aiEndpoint } from '../application/ai-chat-types';
 import { createApplication } from '../application/application';
 import {
   gistSyncChoiceSchema,
@@ -120,9 +121,13 @@ const application = createApplication('star-manager', {
         await chrome.permissions.remove({ origins: [permission] });
       }
     },
-    requestText: createAiTextProvider((endpoint, init) =>
-      fetch(endpoint, init),
-    ),
+    requestText: createAiTextProvider(async (endpoint, init) => {
+      const { permission } = aiEndpoint(endpoint);
+      if (!(await chrome.permissions.contains({ origins: [permission] })))
+        throw new ApplicationError('permission');
+      init.signal?.throwIfAborted();
+      return fetch(endpoint, init);
+    }),
   },
   adapters: createPlatformAdapters(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
