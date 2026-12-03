@@ -14,6 +14,8 @@ import type {
   AiVisualCard,
   AiVisualFields,
   AiVisualImage,
+  AiVisualJob,
+  DetachedVisualCard,
   AiVisualOutcome,
   AiVisualRequest,
 } from './ai-visual-types';
@@ -132,6 +134,8 @@ export interface AiChat {
   send(input: AiSendInput): Promise<AiOutcome>;
   visualCardFields(projectId: string): Promise<AiVisualFields>;
   requestVisualCard(input: AiVisualRequest): Promise<AiVisualOutcome>;
+  visualJob(projectId: string): Promise<AiVisualJob | null>;
+  detachedVisualCards(): Promise<DetachedVisualCard[]>;
   cancelVisualCard(requestId: string): Promise<void>;
   visualCard(projectId: string): Promise<AiVisualCard | null>;
   saveVisualCard(

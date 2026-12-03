@@ -50,6 +50,8 @@ export function createAiChatClient(
     send: (input) => call({ type: 'ai-send', input }),
     visualCardFields: (projectId) =>
       call({ type: 'ai-visual-fields', projectId }),
+    detachedVisualCards: () => call({ type: 'ai-detached-cards' }),
+    visualJob: (projectId) => call({ type: 'ai-visual-job', projectId }),
     requestVisualCard: (input) => call({ type: 'ai-visual-request', input }),
     async cancelVisualCard(requestId) {
       await call({ type: 'ai-visual-cancel', requestId });

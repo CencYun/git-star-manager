@@ -1,6 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
-  aiImageBlob,
   aiImageTypes,
   aiImageUrl,
   checkAiImage,
@@ -27,14 +26,6 @@ async function readImage(file: File): Promise<AiImage> {
     throw new Error('ai-image-invalid');
   }
   return image;
-}
-
-export async function validateImagePreview(image: AiImage) {
-  try {
-    (await createImageBitmap(aiImageBlob(image))).close();
-  } catch {
-    throw new Error('invalid-response');
-  }
 }
 
 export function AiImagePreview({ image }: { image: AiImage }) {
@@ -89,17 +80,22 @@ export function AiImagePicker({
   const [error, setError] = useState<TranslationKey | null>(null);
   const [reading, setReading] = useState(false);
   const selection = useRef(0);
+  const readingFile = useRef(false);
   useEffect(
     () => () => {
       selection.current++;
+      if (readingFile.current) {
+        readingFile.current = false;
+        onReadingChange(false);
+      }
     },
-    [],
+    [onReadingChange],
   );
 
   async function choose(file: File) {
     if (disabled || unavailable) return;
     const id = ++selection.current;
-    onChange(null);
+    readingFile.current = true;
     setReading(true);
     onReadingChange(true);
     setError(null);
@@ -110,6 +106,7 @@ export function AiImagePicker({
       if (selection.current === id) setError(aiErrorKey(cause));
     } finally {
       if (selection.current === id) {
+        readingFile.current = false;
         setReading(false);
         onReadingChange(false);
       }
@@ -169,12 +166,8 @@ export function AiImagePicker({
             <div>
               <Button
                 variant="quiet"
-                disabled={disabled}
-                onClick={() => {
-                  selection.current++;
-                  setReading(false);
-                  onChange(null);
-                }}
+                disabled={disabled || reading}
+                onClick={() => onChange(null)}
               >
                 {t.aiImageRemove}
               </Button>

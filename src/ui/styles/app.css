@@ -322,6 +322,8 @@
   }
   .sm-ai-mode [aria-pressed='true'] {
     border-color: var(--sm-accent);
+    text-decoration: underline;
+    text-underline-offset: 0.2em;
   }
   .sm-ai-image-picker,
   .sm-ai-image-drop {

@@ -57,8 +57,11 @@ import {
   chatImageKey,
   chatImageKeys,
   visualCardKey,
+  visualJobKey,
   type AiImagesProvider,
-  type AiVisualCard,
+  type AiVisualJob,
+  type DetachedVisualCard,
+  type StoredVisualCard,
   type AiVisualFields,
   type AiVisualOutcome,
   type AiVisualRequest,
@@ -85,6 +88,7 @@ export interface AiDependencies {
   removeAccess?(permission: string): Promise<void>;
   requestText: AiTextProvider;
   requestImage?: AiImagesProvider;
+  decodeImage?(image: AiImage): Promise<void>;
 }
 
 interface StoredProfile extends AiTarget {
@@ -111,7 +115,7 @@ interface ActiveTurn {
   operation?: Promise<AiOutcome>;
 }
 
-type StoredCard = AiVisualCard & { id: string };
+type StoredVisualJob = AiVisualJob & { id: string };
 
 function targetOf({
   name,
@@ -568,6 +572,10 @@ export function createAiChat(
       ...(input.image && { imageUnavailable: true as const }),
     };
     try {
+      if (input.image) {
+        await validateImage(input.image);
+        signal.throwIfAborted();
+      }
       const key = profileKey(profile, credentials);
       const tokens = (await provider.otherSavedTokens?.()) ?? [];
       secrets = savedSecrets(credentials, tokens);
@@ -769,13 +777,57 @@ export function createAiChat(
     return { note, explanation, tags, revision };
   }
 
+  async function validateImage(image: AiImage, maxBytes?: number) {
+    checkAiImage(image, maxBytes);
+    try {
+      await dependencies?.decodeImage?.(image);
+    } catch {
+      throw new ApplicationError('ai-image-invalid');
+    }
+  }
+
+  async function checkpointVisualJob(
+    projectId: string,
+    requestId: string,
+    status: 'running' | 'interrupted' | 'finished',
+  ) {
+    return transaction([aiMediaStore], 'readwrite', async (tx) => {
+      const store = tx.objectStore(aiMediaStore);
+      const id = visualJobKey(projectId);
+      const current = await result<StoredVisualJob | undefined>(store.get(id));
+      if (status === 'running') {
+        if (
+          current?.status === 'running' &&
+          activeImages.has(current.requestId)
+        )
+          throw new ApplicationError('ai-busy');
+      } else if (
+        current?.requestId !== requestId ||
+        current.status !== 'running'
+      ) {
+        return false;
+      }
+      if (status === 'finished') await result(store.delete(id));
+      else
+        await result(
+          store.put({ id, requestId, status } satisfies StoredVisualJob),
+          'ai-image-quota',
+        );
+      return true;
+    });
+  }
+
   async function requestVisualCard(
     input: AiVisualRequest,
     signal: AbortSignal,
   ): Promise<AiVisualOutcome> {
     const provider = requireProvider();
     if (!provider.requestImage) throw new ApplicationError('unsupported');
+    let started = false;
+    let outcome: AiVisualOutcome;
     try {
+      if (input.kind === 'edit') await validateImage(input.image);
+      signal.throwIfAborted();
       const { profile, credentials, content } = await transaction(
         [profileStore, credentialStore, ...projects.projectStores],
         'readonly',
@@ -813,6 +865,12 @@ export function createAiChat(
       if (!(await provider.canAccess(aiEndpoint(profile.endpoint).permission)))
         throw new ApplicationError('permission');
       signal.throwIfAborted();
+      started = await checkpointVisualJob(
+        input.projectId,
+        input.requestId,
+        'running',
+      );
+      signal.throwIfAborted();
       const output = await provider.requestImage(
         targetOf(profile),
         profileKey(profile, credentials),
@@ -821,15 +879,32 @@ export function createAiChat(
       );
       signal.throwIfAborted();
       const image = validated(aiVisualImageSchema, output);
-      checkAiImage(image, maxAiCardBytes);
-      return { status: 'succeeded', image };
+      try {
+        await validateImage(image, maxAiCardBytes);
+      } catch {
+        throw new ApplicationError('invalid-response');
+      }
+      signal.throwIfAborted();
+      outcome = { status: 'succeeded', image };
     } catch (error) {
-      if (signal.reason === 'cancelled') return { status: 'cancelled' };
-      if (signal.reason === 'interrupted') return { status: 'interrupted' };
-      if (signal.reason === 'timeout')
-        return failure(new ApplicationError('ai-timeout'));
-      return failure(error);
+      if (signal.reason === 'cancelled') outcome = { status: 'cancelled' };
+      else if (signal.reason === 'interrupted')
+        outcome = { status: 'interrupted' };
+      else if (signal.reason === 'timeout')
+        outcome = failure(new ApplicationError('ai-timeout'));
+      else outcome = failure(error);
     }
+    if (
+      started &&
+      !(await checkpointVisualJob(
+        input.projectId,
+        input.requestId,
+        outcome.status === 'interrupted' ? 'interrupted' : 'finished',
+      ))
+    )
+      return { status: 'interrupted' };
+    if (signal.reason === 'cancelled') return { status: 'cancelled' };
+    return outcome;
   }
 
   async function updateChatImage(
@@ -839,7 +914,7 @@ export function createAiChat(
   ) {
     validated(aiId, conversationId);
     validated(aiId, turnId);
-    if (image) checkAiImage(validated(aiImageSchema, image));
+    if (image) await validateImage(validated(aiImageSchema, image));
     await transaction(
       [conversationStore, aiMediaStore],
       'readwrite',
@@ -882,7 +957,7 @@ export function createAiChat(
     },
     async requestVisualCard(raw) {
       const input = validated(aiVisualRequestSchema, raw);
-      if (input.kind === 'edit') checkAiImage(input.image);
+      if (!input.confirmed) throw new ApplicationError('ai-image-consent');
       if (activeImages.has(input.requestId))
         throw new ApplicationError('ai-busy');
       const controller = new AbortController();
@@ -904,10 +979,52 @@ export function createAiChat(
         .get(validated(aiId, requestId))
         ?.controller.abort('cancelled');
     },
+    async visualJob(projectId) {
+      validated(aiId, projectId);
+      return transaction([aiMediaStore], 'readonly', async (tx) => {
+        const job = await result<StoredVisualJob | undefined>(
+          tx.objectStore(aiMediaStore).get(visualJobKey(projectId)),
+        );
+        if (!job) return null;
+        return {
+          requestId: job.requestId,
+          status:
+            job.status === 'running' && activeImages.has(job.requestId)
+              ? 'running'
+              : 'interrupted',
+        };
+      });
+    },
+    detachedVisualCards() {
+      return transaction(
+        [...projects.projectStores, aiMediaStore],
+        'readonly',
+        async (tx) => {
+          const projectIds = new Set(
+            await result(tx.objectStore('projects').getAllKeys()),
+          );
+          const media = tx.objectStore(aiMediaStore);
+          const keys = await result(
+            media.getAllKeys(IDBKeyRange.bound('card:', 'card:\uffff')),
+          );
+          const detached: DetachedVisualCard[] = [];
+          for (const key of keys) {
+            const projectId = String(key).slice('card:'.length);
+            if (projectIds.has(projectId)) continue;
+            const card = await result<StoredVisualCard | undefined>(
+              media.get(key),
+            );
+            if (card)
+              detached.push({ projectId, path: card.projectPath ?? projectId });
+          }
+          return detached;
+        },
+      );
+    },
     async visualCard(projectId) {
       validated(aiId, projectId);
       return transaction([aiMediaStore], 'readonly', async (tx) => {
-        const entry = await result<StoredCard | undefined>(
+        const entry = await result<StoredVisualCard | undefined>(
           tx.objectStore(aiMediaStore).get(visualCardKey(projectId)),
         );
         return entry ? { revision: entry.revision, image: entry.image } : null;
@@ -917,20 +1034,26 @@ export function createAiChat(
       validated(aiId, projectId);
       validated(aiId.nullable(), expectedRevision);
       const image = validated(aiVisualImageSchema, raw);
-      checkAiImage(image, maxAiCardBytes);
+      await validateImage(image, maxAiCardBytes);
       return transaction(
         [...projects.projectStores, aiMediaStore],
         'readwrite',
         async (tx) => {
-          await selectedProject(tx, projectId);
+          const { project } = await selectedProject(tx, projectId);
           const store = tx.objectStore(aiMediaStore);
           const id = visualCardKey(projectId);
-          const current = await result<StoredCard | undefined>(store.get(id));
+          const current = await result<StoredVisualCard | undefined>(
+            store.get(id),
+          );
           if ((current?.revision ?? null) !== expectedRevision)
             throw new ApplicationError('conflict');
           const card = { revision: crypto.randomUUID(), image };
           await result(
-            store.put({ id, ...card } satisfies StoredCard),
+            store.put({
+              id,
+              ...card,
+              projectPath: projectRef(project).path,
+            } satisfies StoredVisualCard),
             'ai-image-quota',
           );
           return card;
@@ -944,7 +1067,9 @@ export function createAiChat(
       await transaction([aiMediaStore], 'readwrite', async (tx) => {
         const store = tx.objectStore(aiMediaStore);
         const id = visualCardKey(projectId);
-        const current = await result<StoredCard | undefined>(store.get(id));
+        const current = await result<StoredVisualCard | undefined>(
+          store.get(id),
+        );
         if (current?.revision !== expectedRevision)
           throw new ApplicationError('conflict');
         await result(store.delete(id));

@@ -21,12 +21,17 @@ const chatProfile = {
 } as const;
 const png = { mimeType: 'image/png', base64: pixelPng } as const;
 
-function application(fetcher: AiFetch, name = crypto.randomUUID()) {
+function application(
+  fetcher: AiFetch,
+  name = crypto.randomUUID(),
+  decodeImage?: () => Promise<void>,
+) {
   const app = createApplication(name, {
     ai: {
       requestText: createAiTextProvider(fetcher),
       requestImage: createAiImagesProvider(fetcher),
       canAccess: async () => true,
+      decodeImage,
     },
   });
   opened.push(app);
@@ -204,6 +209,7 @@ it('uses separate authorized Images endpoints and associates bytes only after th
     explanation: 'Private explanation',
   });
   const base = {
+    confirmed: true as const,
     requestId: crypto.randomUUID(),
     profileId: profile.id,
     profileRevision: profile.revision,
@@ -215,6 +221,10 @@ it('uses separate authorized Images endpoints and associates bytes only after th
     fields: ['note' as const],
     revision: updated.record.revision,
   };
+  expect(fixture).not.toHaveBeenCalled();
+  await expect(
+    app.aiChat.requestVisualCard({ ...generate, confirmed: undefined }),
+  ).rejects.toMatchObject({ code: 'ai-image-consent' });
   expect(fixture).not.toHaveBeenCalled();
   const output = await app.aiChat.requestVisualCard(generate);
   expect(output).toEqual({ status: 'succeeded', image: png });
@@ -402,6 +412,7 @@ it('cancels a pending Images request without saving a card and reports an invali
   });
   const input = {
     kind: 'edit' as const,
+    confirmed: true as const,
     profileId: profile.id,
     profileRevision: profile.revision,
     projectId: project.id,
@@ -499,4 +510,46 @@ it('keeps saved chat attachments out of backup and removes bytes when the relate
   await app.aiChat.clearHistory();
   expect(await app.aiChat.chatImage(turnId, turnId)).toBeNull();
   expect(await app.aiChat.visualCard(project.id)).toMatchObject({ image: png });
+});
+
+it('cancels while the Images result is being validated without making a preview available', async () => {
+  const decoding = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const fixture = vi.fn<AiFetch>(async () =>
+    Response.json({ data: [{ b64_json: pixelPng }] }),
+  );
+  const app = application(fixture, crypto.randomUUID(), async () => {
+    decoding.resolve();
+    await resume.promise;
+  });
+  const project = await app.addProject('https://github.com/local/project');
+  const profile = await app.aiChat.saveProfile({
+    ...chatProfile,
+    protocol: 'openai-images',
+    endpoint: 'https://images.example.test/v1/images',
+  });
+  const requestId = crypto.randomUUID();
+  const result = app.aiChat.requestVisualCard({
+    requestId,
+    confirmed: true,
+    projectId: project.id,
+    profileId: profile.id,
+    profileRevision: profile.revision,
+    kind: 'generate',
+    fields: ['note'],
+    revision: project.record.revision,
+  });
+  await decoding.promise;
+  try {
+    expect(await app.aiChat.visualJob(project.id)).toEqual({
+      requestId,
+      status: 'running',
+    });
+    await app.aiChat.cancelVisualCard(requestId);
+  } finally {
+    resume.resolve();
+  }
+  await expect(result).resolves.toEqual({ status: 'cancelled' });
+  expect(await app.aiChat.visualJob(project.id)).toBeNull();
+  expect(await app.aiChat.visualCard(project.id)).toBeNull();
 });

@@ -6,6 +6,7 @@ import type { RecordFields } from './types';
 export const aiVisualFields = ['note', 'explanation', 'tags'] as const;
 const request = {
   requestId: z.uuid(),
+  confirmed: z.literal(true).optional(),
   profileId: z.uuid(),
   profileRevision: z.number().int().positive(),
   projectId: z.uuid(),
@@ -49,7 +50,16 @@ export type AiImagesProvider = (
   signal: AbortSignal,
 ) => Promise<AiVisualImage>;
 
+export interface AiVisualJob {
+  requestId: string;
+  status: 'running' | 'interrupted';
+}
+export interface DetachedVisualCard {
+  projectId: string;
+  path: string;
+}
 export const aiMediaStore = 'ai-images';
+export const visualJobKey = (projectId: string) => `job:${projectId}`;
 export const visualCardKey = (projectId: string) => `card:${projectId}`;
 export const chatImageKey = (conversationId: string, turnId: string) =>
   `turn:${conversationId}:${turnId}`;
@@ -61,6 +71,10 @@ export interface AiVisualCard {
   revision: string;
   image: AiVisualImage;
 }
+export type StoredVisualCard = AiVisualCard & {
+  id: string;
+  projectPath?: string;
+};
 export interface StoredAiImage {
   id: string;
   image: AiImage;

@@ -994,6 +994,8 @@ async function imageFixture() {
     const path = request.url ?? '';
     const body = Buffer.concat(parts).toString('latin1');
     requests.push({ path, body, contentType: request.headers['content-type'] });
+    if (/Cancel (?:the edit|image analysis)|Interrupt the edit/.test(body))
+      return;
     const result =
       path === '/v1/chat/completions'
         ? {
@@ -1004,8 +1006,15 @@ async function imageFixture() {
               },
             ],
           }
-        : { data: [{ b64_json: pixelPng }] };
-    if (body.includes('Cancel the edit')) return;
+        : {
+            data: [
+              {
+                b64_json: body.includes('Return invalid PNG')
+                  ? pixelPng.slice(0, 24)
+                  : pixelPng,
+              },
+            ],
+          };
     response
       .writeHead(200, { 'content-type': 'application/json' })
       .end(JSON.stringify(result));
@@ -1140,6 +1149,22 @@ test('uploads, pastes, and drops chat images, with first-use consent and explici
     expect(
       requests[2]?.body.match(new RegExp('data:image/png;base64,', 'g')),
     ).toHaveLength(1);
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Completed' }),
+    ).toBeVisible();
+    await input.setInputFiles(pngFile);
+    const draftPreview = page
+      .locator('form')
+      .getByRole('img', { name: 'Image preview' });
+    await expect(draftPreview).toHaveJSProperty('naturalWidth', 1);
+    await sendMessage(page, 'Cancel image analysis');
+    await expect.poll(() => requests.length).toBe(4);
+    await page.getByRole('button', { name: 'Cancel request' }).click();
+    await expect(
+      page.getByRole('status').filter({ hasText: 'Cancelled' }),
+    ).toBeVisible();
+    await expect(message).toHaveValue('Cancel image analysis');
+    await expect(draftPreview).toHaveJSProperty('naturalWidth', 1);
   } finally {
     await close();
   }
@@ -1257,6 +1282,28 @@ test('generates, previews, saves, exports, deletes and cancels Images cards thro
     ).toBeVisible();
     await expect(preview).toHaveCount(0);
     await expect(saved).toHaveCount(0);
+
+    await instruction.fill('Return invalid PNG');
+    await edit.click();
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await expect(page.getByRole('alert')).toContainText(
+      'The response format did not match',
+    );
+    await expect(preview).toHaveCount(0);
+
+    await instruction.fill('Interrupt the edit');
+    await edit.click();
+    await dialog.getByRole('button', { name: 'Continue' }).click();
+    await expect.poll(() => requests.length).toBe(5);
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('ServiceWorker.enable');
+    await cdp.send('ServiceWorker.stopAllWorkers');
+    await page.reload();
+    await expect(page.getByRole('alert')).toContainText(
+      'The image request was interrupted.',
+    );
+    await expect(saved).toHaveCount(0);
+    expect(requests).toHaveLength(5);
   } finally {
     await close();
   }

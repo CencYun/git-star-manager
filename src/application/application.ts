@@ -11,7 +11,7 @@ import { aiBatchStore } from './ai-batch';
 import {
   aiMediaStore,
   visualCardKey,
-  type AiVisualCard,
+  type StoredVisualCard,
 } from './ai-visual-types';
 import { localSearchQuerySchema, searchSnapshot } from './local-search';
 import type {
@@ -2062,11 +2062,18 @@ export function createApplication(
         const media = tx.objectStore(aiMediaStore);
         const sourceKey = visualCardKey(projectId);
         const targetKey = visualCardKey(target.id);
-        const card = await result<(AiVisualCard & { id: string }) | undefined>(
+        const card = await result<StoredVisualCard | undefined>(
           media.get(sourceKey),
         );
         if (card && (await result(media.getKey(targetKey))) === undefined)
-          await result(media.add({ ...card, id: targetKey }), 'ai-image-quota');
+          await result(
+            media.add({
+              ...card,
+              id: targetKey,
+              projectPath: `${target.repository.owner}/${target.repository.name}`,
+            }),
+            'ai-image-quota',
+          );
         await result(media.delete(sourceKey));
         return loadProject(tx, target.id);
       },
@@ -2077,13 +2084,7 @@ export function createApplication(
     {
       transaction: (mode, work) =>
         transaction(
-          [
-            ...projectStores,
-            'accounts',
-            'settings',
-            gistSyncStore,
-            aiMediaStore,
-          ],
+          [...projectStores, 'accounts', 'settings', gistSyncStore],
           mode,
           work,
           false,
@@ -2094,9 +2095,6 @@ export function createApplication(
           if (previous) {
             for (const store of projectStores)
               await result(tx.objectStore(store).delete(previous.id));
-            await result(
-              tx.objectStore(aiMediaStore).delete(visualCardKey(previous.id)),
-            );
           }
           return null;
         }

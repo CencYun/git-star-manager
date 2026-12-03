@@ -455,11 +455,13 @@ export function AiChatPage() {
       if (saved?.turns.some((turn) => turn.id === turnId)) {
         setTranscript({ id: conversationId, value: saved });
         setSelected(conversationId);
-        if (image) {
-          setLocalAttachment({ turnId, image });
-          setImage(null);
+        if (saved.turns.find((turn) => turn.id === turnId)?.user) {
+          if (image) {
+            setLocalAttachment({ turnId, image });
+            setImage(null);
+          }
+          setDraft('');
         }
-        setDraft('');
       }
       if (
         firstImage ||
@@ -651,6 +653,7 @@ export function AiChatPage() {
               )}
               <div hidden={!showCards}>
                 <AiVisualCards
+                  active={showCards}
                   profile={showCards ? profile : undefined}
                   projects={targets?.projects}
                   initialProject={initialProject}

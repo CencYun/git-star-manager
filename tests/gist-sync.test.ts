@@ -7,6 +7,7 @@ import {
 } from '../src/application/application';
 import type { BackupScopeSelection } from '../src/application/types';
 import { createGistBackupService } from '../src/platform/gist-backup';
+import { pixelPng } from './fixtures/pixel-png';
 
 const password = 'independent backup password';
 const scopes: BackupScopeSelection[] = [
@@ -795,12 +796,24 @@ describe('encrypted Gist automatic sync', () => {
       await app.unlockGistSync(target, password);
       await app.runGistSync(true);
     }
-    await expectRecord(b, { note: 'delete across devices' });
+    const local = await expectRecord(b, { note: 'delete across devices' });
+    if (!local) throw new Error('Expected the synced project');
+    const savedCard = await b.aiChat.saveVisualCard(
+      local.id,
+      { mimeType: 'image/png', base64: pixelPng },
+      null,
+    );
     await a.deleteAccountData(account.id);
     await a.syncAccount(account.id);
     await a.runGistSync(true);
     await b.runGistSync(true);
     expect((await b.snapshot()).projects).toEqual([]);
+    expect(await b.aiChat.detachedVisualCards()).toEqual([
+      { projectId: local.id, path: 'owner/project' },
+    ]);
+    expect(await b.aiChat.visualCard(local.id)).toEqual(savedCard);
+    await b.aiChat.deleteVisualCard(local.id, savedCard.revision);
+    expect(await b.aiChat.detachedVisualCards()).toEqual([]);
     await a.syncAccount(account.id);
     await a.runGistSync(true);
     expect(

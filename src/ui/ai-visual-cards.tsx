@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import type { AiProfile } from '../application/ai-chat-types';
 import type { AiImage } from '../application/ai-image';
 import type { AiProjectRef } from '../application/ai-tools';
@@ -8,6 +14,8 @@ import {
   type AiVisualCard,
   type AiVisualFields,
   type AiVisualImage,
+  type AiVisualJob,
+  type DetachedVisualCard,
   type AiVisualOutcome,
   type AiVisualRequest,
 } from '../application/ai-visual-types';
@@ -16,7 +24,6 @@ import {
   AiImageExport,
   AiImagePicker,
   AiImagePreview,
-  validateImagePreview,
 } from './ai-image-picker';
 import { useConfirmation } from './confirmation';
 import { aiErrorKey, type TranslationKey } from './i18n';
@@ -26,12 +33,14 @@ import { useUI } from './provider';
 const chat = applicationClient.aiChat;
 
 export function AiVisualCards({
+  active,
   profile,
   projects,
   initialProject,
   disabled,
   onBusy,
 }: {
+  active: boolean;
   profile?: AiProfile;
   projects?: AiProjectRef[];
   initialProject: string;
@@ -41,21 +50,35 @@ export function AiVisualCards({
   const { t } = useUI();
   const { confirm, confirmation } = useConfirmation();
   const [chosenProject, setChosenProject] = useState(initialProject);
-  const projectId = projects?.some(({ id }) => id === chosenProject)
-    ? chosenProject
-    : '';
+  const [detachedCards, setDetachedCards] = useState<DetachedVisualCard[]>([]);
+  const isProject = Boolean(projects?.some(({ id }) => id === chosenProject));
+  const isDetached =
+    !isProject &&
+    detachedCards.some(({ projectId }) => projectId === chosenProject);
+  const projectId = isProject || isDetached ? chosenProject : '';
   const [operation, setOperation] =
     useState<AiVisualRequest['kind']>('generate');
   const [data, setData] = useState<{
     projectId: string;
-    fields: AiVisualFields;
+    fields: AiVisualFields | null;
     card: AiVisualCard | null;
   } | null>(null);
   const [version, setVersion] = useState(0);
+  const [jobStatus, setJobStatus] = useState<{
+    projectId: string;
+    job: AiVisualJob | null;
+  } | null>(null);
   const [fields, setFields] = useState<(typeof aiVisualFields)[number][]>([]);
   const [instruction, setInstruction] = useState('');
   const [source, setSource] = useState<AiImage | null>(null);
   const [reading, setReading] = useState(false);
+  const setImageReading = useCallback(
+    (busy: boolean) => {
+      setReading(busy);
+      onBusy(busy);
+    },
+    [onBusy],
+  );
   const [preview, setPreview] = useState<AiVisualImage | null>(null);
   const [working, setWorking] = useState(false);
   const [running, setRunning] = useState<{
@@ -69,17 +92,63 @@ export function AiVisualCards({
   const [error, setError] = useState<TranslationKey | null>(null);
   const [notice, setNotice] = useState<TranslationKey | null>(null);
   const selected = data?.projectId === projectId ? data : null;
-  const locked = disabled || working || Boolean(running);
+  const job = jobStatus?.projectId === projectId ? jobStatus?.job : null;
+  const runningId =
+    running?.id ?? (job?.status === 'running' ? job.requestId : undefined);
+  const locked = disabled || working || Boolean(runningId);
   const target = running?.profile ?? profile;
   const endpoint = target && aiImagesEndpoint(target.endpoint, operation);
   const requestReady =
     operation === 'generate' ? fields.length > 0 : source && instruction.trim();
 
   useEffect(() => {
-    if (!projectId) return;
+    if (!active) return;
+    let live = true;
+    function load() {
+      void chat.detachedVisualCards().then(
+        (cards) => {
+          if (live) setDetachedCards(cards);
+        },
+        (cause: unknown) => {
+          if (live) setError(aiErrorKey(cause));
+        },
+      );
+    }
+    load();
+    window.addEventListener('focus', load);
+    return () => {
+      live = false;
+      window.removeEventListener('focus', load);
+    };
+  }, [active, version]);
+
+  useEffect(() => {
+    if (!active || !projectId || !isProject) return;
+    let live = true;
+    let timer: number | undefined;
+    async function load() {
+      try {
+        const job = await chat.visualJob(projectId);
+        if (!live) return;
+        setJobStatus({ projectId, job });
+        if (job?.status === 'running')
+          timer = window.setTimeout(() => void load(), 500);
+      } catch (cause) {
+        if (live) setError(aiErrorKey(cause));
+      }
+    }
+    void load();
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [active, isProject, projectId, running]);
+
+  useEffect(() => {
+    if (!active || !projectId) return;
     let live = true;
     void Promise.all([
-      chat.visualCardFields(projectId),
+      isProject ? chat.visualCardFields(projectId) : null,
       chat.visualCard(projectId),
     ]).then(
       ([fields, card]) => {
@@ -92,7 +161,7 @@ export function AiVisualCards({
     return () => {
       live = false;
     };
-  }, [projectId, version]);
+  }, [active, isProject, projectId, version]);
 
   async function chooseProject(id: string) {
     if (
@@ -116,7 +185,7 @@ export function AiVisualCards({
     if (
       locked ||
       reading ||
-      !selected ||
+      !selected?.fields ||
       !profile ||
       !endpoint ||
       !requestReady ||
@@ -126,6 +195,7 @@ export function AiVisualCards({
     const requestId = crypto.randomUUID();
     const base = {
       requestId,
+      confirmed: true as const,
       profileId: profile.id,
       profileRevision: profile.revision,
       projectId,
@@ -159,14 +229,11 @@ export function AiVisualCards({
     setOutcome(null);
     try {
       const result = await chat.requestVisualCard(input);
-      if (result.status === 'succeeded') {
-        await validateImagePreview(result.image);
-        if (cancelled.current) {
-          setOutcome('cancelled');
-          return;
-        }
-        setPreview(result.image);
+      if (cancelled.current) {
+        setOutcome('cancelled');
+        return;
       }
+      if (result.status === 'succeeded') setPreview(result.image);
       if (result.status === 'failed') {
         setError(
           result.error === 'conflict'
@@ -206,6 +273,12 @@ export function AiVisualCards({
       else if (revision) await chat.deleteVisualCard(projectId, revision);
       setData({ ...selected, card });
       if (image) setPreview(null);
+      else if (isDetached) {
+        setDetachedCards((cards) =>
+          cards.filter((card) => card.projectId !== projectId),
+        );
+        setChosenProject('');
+      }
       setNotice(image ? 'aiVisualSavedNotice' : 'aiVisualDeletedNotice');
     } catch (cause) {
       if (cause instanceof Error && cause.message === 'conflict') {
@@ -228,7 +301,8 @@ export function AiVisualCards({
       {!projects ? (
         <Loading />
       ) : (
-        projects.length === 0 && (
+        projects.length === 0 &&
+        !detachedCards.length && (
           <p className="sm-help">{t.aiVisualNoProjects}</p>
         )
       )}
@@ -236,7 +310,9 @@ export function AiVisualCards({
         {t.aiVisualChooseProject}
         <select
           value={projectId}
-          disabled={locked || reading || !projects?.length}
+          disabled={
+            locked || reading || (!projects?.length && !detachedCards.length)
+          }
           onChange={(event) => void chooseProject(event.target.value)}
         >
           <option value="">{t.aiVisualChooseProject}</option>
@@ -248,6 +324,15 @@ export function AiVisualCards({
                 : t.unclaimed}
             </option>
           ))}
+          {detachedCards.length > 0 && (
+            <optgroup label={t.aiVisualDetached}>
+              {detachedCards.map(({ projectId, path }) => (
+                <option key={projectId} value={projectId}>
+                  {path}
+                </option>
+              ))}
+            </optgroup>
+          )}
         </select>
       </label>
       {projectId && !selected && !error && <Loading />}
@@ -277,7 +362,7 @@ export function AiVisualCards({
           <div className="sm-button-row">
             <Button
               variant="primary"
-              disabled={!selected || locked}
+              disabled={!selected?.fields || locked}
               onClick={() => void changeCard(preview)}
             >
               {t.aiVisualSave}
@@ -295,7 +380,7 @@ export function AiVisualCards({
           </div>
         </section>
       )}
-      {(selected || running) && target && (
+      {(selected?.fields || running) && target && (
         <section
           className="sm-ai-request-target"
           aria-labelledby="ai-visual-target"
@@ -313,14 +398,14 @@ export function AiVisualCards({
           </p>
         </section>
       )}
-      {running && (
+      {runningId && (
         <div className="sm-button-row">
           <span role="status">{t.aiRunning}</span>
           <Button
             onClick={() => {
               cancelled.current = true;
               void chat
-                .cancelVisualCard(running.id)
+                .cancelVisualCard(runningId)
                 .catch((cause: unknown) => setError(aiErrorKey(cause)));
             }}
           >
@@ -329,13 +414,14 @@ export function AiVisualCards({
         </div>
       )}
       {outcome === 'cancelled' && <Notice>{t.aiCancelled}</Notice>}
-      {outcome === 'interrupted' && (
+      {(outcome === 'interrupted' ||
+        (!outcome && !running && job?.status === 'interrupted')) && (
         <Notice danger>{t.aiVisualInterrupted}</Notice>
       )}
-      {selected && !profile && (
+      {selected?.fields && !profile && (
         <p className="sm-help">{t.aiVisualChooseProfile}</p>
       )}
-      {selected && profile && (
+      {selected?.fields && profile && (
         <form className="sm-ai-stack" onSubmit={(event) => void request(event)}>
           <fieldset
             className="sm-ai-stack"
@@ -360,7 +446,7 @@ export function AiVisualCards({
               <fieldset className="sm-ai-turn">
                 <legend>{t.aiVisualFields}</legend>
                 {aiVisualFields.map((field) => {
-                  const value = selected.fields[field];
+                  const value = selected.fields?.[field];
                   const checked = fields.includes(field);
                   return (
                     <div key={field}>
@@ -392,10 +478,7 @@ export function AiVisualCards({
               <AiImagePicker
                 image={source}
                 onChange={setSource}
-                onReadingChange={(busy) => {
-                  setReading(busy);
-                  onBusy(busy);
-                }}
+                onReadingChange={setImageReading}
                 disabled={locked || Boolean(preview)}
               >
                 <label className="sm-field">

@@ -22,6 +22,8 @@ import {
   type AiVisualCard,
   type AiVisualFields,
   type AiVisualOutcome,
+  type AiVisualJob,
+  type DetachedVisualCard,
 } from '../application/ai-visual-types';
 import {
   aiSuggestionInputSchema,
@@ -98,6 +100,12 @@ const aiMessageSchema = z.discriminatedUnion('type', [
     input: aiBatchReviewSchema,
   }),
   z.strictObject({ channel, type: z.literal('ai-clear-history') }),
+  z.strictObject({ channel, type: z.literal('ai-detached-cards') }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-visual-job'),
+    projectId: aiId,
+  }),
   z.strictObject({
     channel,
     type: z.literal('ai-visual-fields'),
@@ -175,6 +183,8 @@ export interface AiResponseValues {
   'ai-delete-conversation': null;
   'ai-clear-history': null;
   'ai-visual-fields': AiVisualFields;
+  'ai-detached-cards': DetachedVisualCard[];
+  'ai-visual-job': AiVisualJob | null;
   'ai-visual-request': AiVisualOutcome;
   'ai-visual-cancel': null;
   'ai-visual-card': AiVisualCard | null;
@@ -232,6 +242,10 @@ export async function handleAiMessage(raw: unknown, chat: AiChat) {
     case 'ai-delete-conversation':
       await chat.deleteConversation(message.conversationId);
       return null;
+    case 'ai-detached-cards':
+      return chat.detachedVisualCards();
+    case 'ai-visual-job':
+      return chat.visualJob(message.projectId);
     case 'ai-visual-fields':
       return chat.visualCardFields(message.projectId);
     case 'ai-visual-request':

@@ -8,6 +8,7 @@ import {
   type GistBackupStorage,
 } from '../platform/gist-backup';
 import { z } from 'zod';
+import { aiImageBlob } from '../application/ai-image';
 import { aiEndpoint } from '../application/ai-chat-types';
 import { createApplication } from '../application/application';
 import {
@@ -134,6 +135,9 @@ const application = createApplication('star-manager', {
       }
     },
     requestText: createAiTextProvider(aiFetch),
+    async decodeImage(image) {
+      (await createImageBitmap(aiImageBlob(image))).close();
+    },
     async requestImage(...args) {
       // Images can take longer than the worker's idle window to send headers.
       const keepAlive = setInterval(
