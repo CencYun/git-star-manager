@@ -1,9 +1,11 @@
 import 'fake-indexeddb/auto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApplication } from '../src/application/application';
+import {
+  createApplication,
+  type ApplicationDependencies,
+} from '../src/application/application';
 import { PlatformAdapterError } from '../src/application/platform-sync';
 import type {
-  ApplicationDependencies,
   CredentialStore,
   PlatformAdapter,
   PlatformRepository,

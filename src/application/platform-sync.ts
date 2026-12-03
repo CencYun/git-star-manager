@@ -1,4 +1,4 @@
-import type { GistBackupOperations, Platform, Repository } from './types';
+import type { Repository } from './types';
 
 export interface PlatformIdentity {
   platformUserId: string;
@@ -46,16 +46,6 @@ export interface Clock {
 export interface GistSyncUnlockStore {
   get(): Promise<{ gistId: string; password: string } | null>;
   set(value: { gistId: string; password: string } | null): Promise<void>;
-}
-
-export interface ApplicationDependencies {
-  adapters?: Record<Platform, PlatformAdapter>;
-  credentials?: CredentialStore;
-  clock?: Clock;
-  onSyncProgress?: () => void;
-  gistBackup?: GistBackupOperations;
-  gistSyncUnlock?: GistSyncUnlockStore;
-  onGistSyncProgress?: () => void;
 }
 
 export class PlatformAdapterError extends Error {

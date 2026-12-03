@@ -1,0 +1,160 @@
+import { z } from 'zod';
+import { ApplicationError, validated } from './validation';
+
+export const aiId = z.uuid();
+export const aiRevision = z.number().int().positive();
+export const aiProtocols = [
+  'openai-chat',
+  'openai-responses',
+  'anthropic-messages',
+] as const;
+export const maxAiMessageLength = 16_000;
+
+export const aiProfileInputSchema = z.strictObject({
+  edit: z.strictObject({ id: aiId, revision: aiRevision }).optional(),
+  name: z.string().trim().min(1).max(80),
+  protocol: z.enum(aiProtocols),
+  endpoint: z.string().trim().min(1).max(2048),
+  model: z.string().trim().min(1).max(200),
+  streaming: z.boolean(),
+  allowInsecureHttp: z.boolean(),
+  credential: z.discriminatedUnion('action', [
+    z.strictObject({ action: z.literal('keep') }),
+    z.strictObject({ action: z.literal('remove') }),
+    z.strictObject({
+      action: z.literal('replace'),
+      apiKey: z
+        .string()
+        .trim()
+        .min(1)
+        .max(512)
+        .regex(/^[!-~]+$/),
+    }),
+  ]),
+});
+
+export const aiSendInputSchema = z.strictObject({
+  conversationId: aiId.nullable(),
+  turnId: aiId,
+  profileId: aiId,
+  profileRevision: aiRevision,
+  message: z.string().trim().min(1).max(maxAiMessageLength),
+});
+
+export type AiProfileInput = z.input<typeof aiProfileInputSchema>;
+export type AiSendInput = z.input<typeof aiSendInputSchema>;
+export type AiProtocol = (typeof aiProtocols)[number];
+export type AiTarget = Pick<
+  AiProfileInput,
+  'name' | 'protocol' | 'model' | 'endpoint' | 'streaming'
+>;
+export interface AiTextMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+export type AiTextProvider = (
+  target: AiTarget,
+  key: string | null,
+  messages: AiTextMessage[],
+  signal: AbortSignal,
+  emit: (text: string, mode?: 'replace') => Promise<void>,
+) => Promise<void>;
+
+export interface AiProfile extends AiTarget {
+  id: string;
+  revision: number;
+  hasApiKey: boolean;
+}
+
+export type AiOutcome =
+  | { status: 'succeeded' | 'cancelled' | 'interrupted' }
+  | { status: 'failed'; error: ApplicationError['code'] };
+
+export type AiTurn = (AiOutcome | { status: 'running' }) & {
+  id: string;
+  profileId: string;
+  profileRevision: number;
+  target: AiTarget;
+  user: string;
+  assistant: string;
+};
+
+export interface AiConversation {
+  id: string;
+  turns: AiTurn[];
+}
+
+export interface AiConversationSummary {
+  id: string;
+  title: string | null;
+}
+
+export interface AiChat {
+  profiles(): Promise<AiProfile[]>;
+  saveProfile(input: AiProfileInput): Promise<AiProfile>;
+  deleteProfile(id: string, revision: number): Promise<void>;
+  conversations(): Promise<AiConversationSummary[]>;
+  conversation(id: string): Promise<AiConversation | null>;
+  send(input: AiSendInput): Promise<AiOutcome>;
+  cancel(conversationId: string, turnId: string): Promise<void>;
+  deleteTurn(conversationId: string, turnId: string): Promise<void>;
+  deleteConversation(id: string): Promise<void>;
+  clearHistory(): Promise<void>;
+}
+
+function localHostname(host: string) {
+  const ipv4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(host);
+  if (ipv4) {
+    const first = Number(ipv4[1]);
+    const second = Number(ipv4[2]);
+    return (
+      first === 127 ||
+      first === 10 ||
+      (first === 172 && second >= 16 && second <= 31) ||
+      (first === 192 && second === 168)
+    );
+  }
+  if (host.startsWith('['))
+    return (
+      host === '[::1]' || /^\[(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/i.test(host)
+    );
+  return !host.includes('.') || /\.(?:localhost|local|internal)$/.test(host);
+}
+
+export function aiEndpoint(input: string) {
+  const value = input.trim();
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new ApplicationError('ai-endpoint');
+  }
+  if (
+    !/^https?:\/\//i.test(value) ||
+    /[\s\\?#]/.test(value) ||
+    url.username ||
+    url.password ||
+    url.hostname.includes('*') ||
+    (url.protocol === 'http:' &&
+      !localHostname(url.hostname.replace(/\.$/, '')))
+  )
+    throw new ApplicationError('ai-endpoint');
+  const insecure = url.protocol === 'http:';
+  const port = url.port || (insecure ? '80' : '443');
+  return {
+    endpoint: url.href,
+    permission: `${url.protocol}//${url.hostname}:${port}/*`,
+    insecure,
+  };
+}
+
+export function validateAiProfile(input: unknown) {
+  const profile = validated(aiProfileInputSchema, input);
+  const target = aiEndpoint(profile.endpoint);
+  if (target.insecure && !profile.allowInsecureHttp)
+    throw new ApplicationError('ai-http-confirmation');
+  return {
+    profile: { ...profile, endpoint: target.endpoint },
+    permission: target.permission,
+  };
+}

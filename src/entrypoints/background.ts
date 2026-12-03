@@ -27,6 +27,7 @@ import {
 } from '../application/validation';
 import type { Platform } from '../application/types';
 import { createPlatformAdapters } from '../platform/adapters';
+import { createAiTextProvider } from '../platform/ai-providers';
 import { isStarListUrl, platformForPage } from '../page/adapter';
 import {
   CHANNEL,
@@ -35,6 +36,7 @@ import {
   PAGE_CONTEXT,
 } from '../runtime/messages';
 import type { RpcResult } from '../runtime/messages';
+import { handleAiMessage, isAiMessage } from '../runtime/ai-messages';
 
 // Restrict token storage before its first use, without delaying event listeners.
 const credentialsReady = chrome.storage.local.setAccessLevel({
@@ -59,6 +61,12 @@ const credentials: CredentialStore = {
 };
 const gistStorageKey = 'gist-backup';
 const gistUnlockKey = 'gist-sync-unlock';
+const platformOrigins = new Set([
+  'https://github.com',
+  'https://api.github.com',
+  'https://gist.githubusercontent.com',
+  'https://gitee.com',
+]);
 const gistUnlockSchema = z.strictObject({
   gistId: gistSyncIdSchema,
   password: z.string().min(1).max(1024),
@@ -85,6 +93,37 @@ const gistBackups = createGistBackupService(async (input, init) => {
   return fetch(url, init);
 }, gistStorage);
 const application = createApplication('star-manager', {
+  ai: {
+    async otherSavedTokens() {
+      await credentialsReady;
+      const values: Record<string, unknown> =
+        await chrome.storage.local.get(null);
+      const tokens = Object.entries(values).flatMap(([key, value]) =>
+        key.startsWith('platform-token:') && typeof value === 'string'
+          ? [value]
+          : [],
+      );
+      const gist = values[gistStorageKey];
+      if (
+        gist &&
+        typeof gist === 'object' &&
+        'token' in gist &&
+        typeof gist.token === 'string'
+      )
+        tokens.push(gist.token);
+      return tokens;
+    },
+    canAccess: (permission) =>
+      chrome.permissions.contains({ origins: [permission] }),
+    async removeAccess(permission) {
+      if (!platformOrigins.has(new URL(permission).origin)) {
+        await chrome.permissions.remove({ origins: [permission] });
+      }
+    },
+    requestText: createAiTextProvider((endpoint, init) =>
+      fetch(endpoint, init),
+    ),
+  },
   adapters: createPlatformAdapters(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     if (!(await chrome.permissions.contains({ origins: [url.origin + '/*'] })))
@@ -562,10 +601,20 @@ async function handle(
   sender: chrome.runtime.MessageSender,
 ): Promise<unknown> {
   if (sender.id !== chrome.runtime.id) throw new ApplicationError('forbidden');
+  const aiPage =
+    sender.frameId === 0 &&
+    sender.url?.startsWith(chrome.runtime.getURL('')) &&
+    new URL(sender.url).pathname === '/ai.html';
+  if (isAiMessage(raw)) {
+    if (!aiPage) throw new ApplicationError('forbidden');
+    return handleAiMessage(raw, application.aiChat);
+  }
   const parsed = messageSchema.safeParse(raw);
   if (!parsed.success) throw new ApplicationError('invalid');
   const message = parsed.data;
-  const trusted = extensionPage(sender);
+  if (aiPage && message.type !== 'page-preferences')
+    throw new ApplicationError('forbidden');
+  const trusted = aiPage || extensionPage(sender);
   const platform = pagePlatform(sender);
   if (platform && sender.tab?.id !== undefined)
     pageTabs.set(sender.tab.id, platform);

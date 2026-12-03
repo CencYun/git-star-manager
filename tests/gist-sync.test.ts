@@ -1,8 +1,10 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
 import { decryptBackupPayload } from '../src/application/gist-crypto';
-import { createApplication } from '../src/application/application';
-import type { ApplicationDependencies } from '../src/application/platform-sync';
+import {
+  createApplication,
+  type ApplicationDependencies,
+} from '../src/application/application';
 import type { BackupScopeSelection } from '../src/application/types';
 import { createGistBackupService } from '../src/platform/gist-backup';
 

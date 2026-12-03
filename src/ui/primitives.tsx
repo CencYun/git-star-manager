@@ -116,9 +116,11 @@ export function PreferencesControls() {
 
 export function Header({
   compact = false,
+  showPreferences = true,
   onClose,
 }: {
   compact?: boolean;
+  showPreferences?: boolean;
   onClose?: () => void;
 }) {
   const { t } = useUI();
@@ -134,7 +136,7 @@ export function Header({
         </div>
       </div>
       <div className="sm-header-actions">
-        <PreferencesControls />
+        {showPreferences && <PreferencesControls />}
         {onClose && (
           <Button
             variant="quiet"

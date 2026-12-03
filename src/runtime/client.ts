@@ -10,10 +10,12 @@ import type {
   AppSnapshot,
   PageContext,
   Platform,
+  Preferences,
   StarManagementApplication,
   SyncScheduleInput,
 } from '../application/types';
 import { CHANGED, PAGE_CONTEXT, request } from './messages';
+import { createAiChatClient } from './ai-chat-client';
 
 const apiOrigins: Record<Platform, string> = {
   github: 'https://api.github.com/*',
@@ -21,6 +23,8 @@ const apiOrigins: Record<Platform, string> = {
 };
 
 const extension = typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id);
+const aiSurface =
+  typeof location !== 'undefined' && location.pathname === '/ai.html';
 const gistApiOrigin = 'https://api.github.com/*';
 const gistRawOrigin = 'https://gist.githubusercontent.com/*';
 
@@ -39,14 +43,22 @@ function local() {
   ));
 }
 let snapshot: AppSnapshot | null = null;
+let preferences: Preferences | null = null;
 let queue: Promise<void> = Promise.resolve();
 const listeners = new Set<() => void>();
 
 function refresh(): Promise<void> {
   const next = queue.then(async () => {
-    snapshot = extension
-      ? await request({ type: 'snapshot' })
-      : await (await local()).snapshot();
+    if (aiSurface) {
+      preferences = extension
+        ? await request({ type: 'page-preferences' })
+        : await (await local()).preferences();
+    } else {
+      snapshot = extension
+        ? await request({ type: 'snapshot' })
+        : await (await local()).snapshot();
+      preferences = snapshot.preferences;
+    }
     for (const listener of listeners) listener();
   });
   queue = next.catch(() => undefined);
@@ -54,6 +66,8 @@ function refresh(): Promise<void> {
 }
 
 export const applicationClient: ApplicationClient = {
+  aiChat: createAiChatClient(extension),
+  getPreferences: () => preferences,
   getSnapshot: () => snapshot,
   subscribe(listener) {
     listeners.add(listener);

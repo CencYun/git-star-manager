@@ -462,3 +462,47 @@ describe('extension runtime lifecycle boundary', () => {
     expect(JSON.stringify(await runtime.snapshot())).not.toContain(token);
   });
 });
+
+it('limits AI requests and local history to the dedicated top-level extension page', async () => {
+  const background = await boot();
+  const ai = {
+    id: extensionId,
+    url: `chrome-extension://${extensionId}/ai.html`,
+    frameId: 0,
+  };
+  const sources = [
+    sender,
+    { ...ai, id: 'another-extension' },
+    { ...ai, frameId: 9 },
+    { ...ai, url: 'https://github.com/owner/repo' },
+  ];
+  for (const source of sources) {
+    expect(await background.rpc({ type: 'ai-conversations' }, source)).toEqual({
+      ok: false,
+      code: 'forbidden',
+    });
+  }
+  expect(
+    await background.rpc(
+      {
+        type: 'set-preferences',
+        preferences: (await background.snapshot()).preferences,
+      },
+      ai,
+    ),
+  ).toEqual({ ok: false, code: 'forbidden' });
+  expect(await background.rpc({ type: 'snapshot' }, ai)).toEqual({
+    ok: false,
+    code: 'forbidden',
+  });
+  expect(
+    await background.rpc(
+      { type: 'ai-conversations', query: 'ignored field' },
+      ai,
+    ),
+  ).toEqual({ ok: false, code: 'invalid' });
+  expect(await background.rpc({ type: 'ai-conversations' }, ai)).toEqual({
+    ok: true,
+    value: [],
+  });
+});

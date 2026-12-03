@@ -330,6 +330,7 @@ export interface PageContext {
 }
 
 export interface StarManagementApplication {
+  aiChat: import('./ai-chat-types').AiChat;
   getGistBackupStatus(): Promise<GistBackupStatus>;
   getGistSyncStatus(): Promise<GistSyncStatus>;
   configureGistSync(

@@ -21,6 +21,18 @@ export class ApplicationError extends Error {
       | 'gist-sync-base'
       | 'gist-sync-active'
       | 'gist-sync-identity'
+      | 'ai-endpoint'
+      | 'ai-http-confirmation'
+      | 'ai-key-target'
+      | 'ai-secret'
+      | 'ai-busy'
+      | 'ai-interrupted'
+      | 'ai-redirect'
+      | 'ai-stream-truncated'
+      | 'ai-capability'
+      | 'ai-timeout'
+      | 'ai-incomplete'
+      | 'ai-provider'
       | 'not-found',
   ) {
     super(code);

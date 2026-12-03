@@ -14,6 +14,7 @@ import { errorKey, messages, type TranslationKey } from './i18n';
 const subscribe = (listener: () => void) =>
   applicationClient.subscribe(listener);
 const getSnapshot = () => applicationClient.getSnapshot();
+const getPreferences = () => applicationClient.getPreferences();
 const defaultPreferences: Preferences = {
   locale: 'zh-CN',
   theme: 'system',
@@ -34,7 +35,9 @@ export function UIProvider({ children }: { children: ReactNode }) {
   const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const [error, setError] = useState<TranslationKey | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const preferences = snapshot?.preferences ?? defaultPreferences;
+  const preferences =
+    useSyncExternalStore(subscribe, getPreferences, getPreferences) ??
+    defaultPreferences;
   const t = messages(preferences.locale);
 
   const refresh = useCallback(async () => {

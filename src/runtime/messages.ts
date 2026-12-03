@@ -1,3 +1,4 @@
+import type { ApplicationError } from '../application/validation';
 import type {
   BackupDocument,
   BackupImportResult,
@@ -23,12 +24,15 @@ import type {
   SyncScheduleInput,
 } from '../application/types';
 
+import type { AiRequest, AiResponseValues } from './ai-messages';
+
 export const CHANNEL = 'star-manager';
 export const PAGE_CONTEXT = 'star-manager:page-context';
 export const PAGE_ACCESS = 'star-manager:page-access';
 export const CHANGED = 'star-manager:changed';
 
 export type AppRequest =
+  | AiRequest
   | { type: 'snapshot' }
   | { type: 'backup-export'; scopes: BackupScopeSelection[] }
   | { type: 'backup-preview'; document: unknown; strategy: BackupMergeStrategy }
@@ -100,28 +104,10 @@ export type RpcResult<T> =
   | { ok: true; value: T }
   | {
       ok: false;
-      code:
-        | 'invalid'
-        | 'conflict'
-        | 'storage'
-        | 'forbidden'
-        | 'network'
-        | 'rate-limited'
-        | 'unauthorized'
-        | 'permission'
-        | 'invalid-response'
-        | 'unsupported'
-        | 'unconfirmed'
-        | 'backup-decrypt'
-        | 'backup-unencrypted'
-        | 'gist-too-large'
-        | 'gist-sync-base'
-        | 'gist-sync-active'
-        | 'gist-sync-identity'
-        | 'not-found';
+      code: ApplicationError['code'];
     };
 
-export interface ResponseValues {
+export interface ResponseValues extends AiResponseValues {
   'backup-export': BackupDocument;
   'backup-preview': BackupPreview;
   'backup-import': BackupImportResult;
@@ -165,9 +151,16 @@ export interface ResponseValues {
 export async function request<T extends AppRequest>(
   message: T,
 ): Promise<ResponseValues[T['type']]> {
+  const disconnected = () =>
+    new Error(message.type === 'ai-send' ? 'ai-interrupted' : 'storage');
   const response: RpcResult<ResponseValues[T['type']]> | undefined =
-    await chrome.runtime.sendMessage({ channel: CHANNEL, ...message });
-  if (!response) throw new Error('storage');
+    await chrome.runtime
+      .sendMessage({ channel: CHANNEL, ...message })
+      .catch((error: unknown) => {
+        if (message.type === 'ai-send') throw disconnected();
+        throw error;
+      });
+  if (!response) throw disconnected();
   if (!response.ok) throw new Error(response.code);
   return response.value;
 }

@@ -23,8 +23,12 @@ import type {
   GistSyncChoice,
 } from './types';
 
+import type { AiChat } from './ai-chat-types';
+
 /** Shared observable application interface used by every React surface. */
 export interface ApplicationClient {
+  aiChat: AiChat & { grantAccess(endpoint: string): Promise<void> };
+  getPreferences(): Preferences | null;
   exportBackup(scopes: BackupScopeSelection[]): Promise<BackupDocument>;
   previewBackup(
     input: unknown,

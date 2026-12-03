@@ -6,6 +6,7 @@ import {
   validateBackupStrategy,
   validateUniqueBackupScopes,
 } from './backup';
+import { aiStores, createAiChat, type AiDependencies } from './ai-chat';
 import { localSearchQuerySchema, searchSnapshot } from './local-search';
 import type {
   AccountSyncError,
@@ -19,6 +20,7 @@ import type {
   BackupProject,
   BackupProjectScope,
   BackupScopeSelection,
+  GistBackupOperations,
   PageObservation,
   Platform,
   PlatformAccount,
@@ -37,7 +39,10 @@ import { createGistSync, gistSyncStore, markGistSyncDirty } from './gist-sync';
 import { readSyncCloud, restoreSyncDocument } from './gist-sync-versions';
 import { result } from './idb-request';
 import type {
-  ApplicationDependencies,
+  Clock,
+  CredentialStore,
+  GistSyncUnlockStore,
+  PlatformAdapter,
   PlatformIdentity,
   PlatformRepository,
   StarredPage,
@@ -52,6 +57,17 @@ import {
   recordFieldsSchema,
   validated,
 } from './validation';
+export interface ApplicationDependencies {
+  ai?: AiDependencies;
+  adapters?: Record<Platform, PlatformAdapter>;
+  credentials?: CredentialStore;
+  clock?: Clock;
+  onSyncProgress?: () => void;
+  gistBackup?: GistBackupOperations;
+  gistSyncUnlock?: GistSyncUnlockStore;
+  onGistSyncProgress?: () => void;
+}
+
 interface StoredProject {
   id: string;
   scope: ProjectScope;
@@ -139,7 +155,7 @@ async function loadSyncSchedule(tx: IDBTransaction): Promise<SyncSchedule> {
 
 function openDatabase(name: string): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name, 4);
+    const request = indexedDB.open(name, 5);
     request.onupgradeneeded = (event) => {
       const db = request.result;
       if (event.oldVersion === 0) {
@@ -152,6 +168,9 @@ function openDatabase(name: string): Promise<IDBDatabase> {
       }
       if (event.oldVersion < 4)
         db.createObjectStore(gistSyncStore, { keyPath: 'id' });
+      if (event.oldVersion < 5)
+        for (const store of aiStores)
+          db.createObjectStore(store, { keyPath: 'id' });
       const tx = request.transaction;
       if (!tx) throw new ApplicationError('storage');
       const repositories = tx.objectStore('repositories');
@@ -2071,7 +2090,9 @@ export function createApplication(
     return { document, syncConflictCount: 0 };
   }
 
+  const aiChat = createAiChat(transaction, nowIso, dependencies.ai);
   const app: StarManagementApplication = {
+    aiChat,
     getGistSyncStatus: gistSync.status,
     configureGistSync: gistSync.configure,
     unlockGistSync: gistSync.unlock,
@@ -2418,6 +2439,7 @@ export function createApplication(
     deleteAccountData,
     claimProject,
     async close() {
+      await aiChat.stop();
       gistSync.abort();
       for (const controller of activeSyncs.values()) controller.abort();
       if (database) {

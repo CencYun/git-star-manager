@@ -846,17 +846,22 @@ export function Manager() {
             <h1>{t.managerTitle}</h1>
             <p className="sm-muted">{t.managerIntro}</p>
           </div>
-          <Button
-            disabled={refreshing || !snapshot}
-            onClick={() => void refreshList()}
-          >
-            <RefreshCw
-              aria-hidden="true"
-              size={15}
-              className={refreshing ? 'sm-spin' : ''}
-            />
-            {t.refresh}
-          </Button>
+          <div className="sm-button-row">
+            <a className="sm-button sm-button-secondary" href="ai.html">
+              {t.aiChatTitle}
+            </a>
+            <Button
+              disabled={refreshing || !snapshot}
+              onClick={() => void refreshList()}
+            >
+              <RefreshCw
+                aria-hidden="true"
+                size={15}
+                className={refreshing ? 'sm-spin' : ''}
+              />
+              {t.refresh}
+            </Button>
+          </div>
         </div>
         {snapshot && <PageEnhancementControls />}
         {snapshot && <AccountSyncControls />}

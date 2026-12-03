@@ -36,12 +36,19 @@
 
 先创建或选择加密的 Secret Gist 备份，再勾选要同步的范围并启用自动同步。新设备可以先预览备份以查看范围。输入同一份独立备份密码解锁后，各设备可合并不同字段的改动。同字段冲突可从管理页或工具栏的数量链接进入独立比较页，逐项确认。关闭浏览器或手动锁定后，重新输入密码可继续同步。
 
+### AI 对话
+
+在管理页打开「AI 对话」，新建并手动选择 OpenAI Chat、Responses 或 Anthropic Messages 配置。填写完整 POST 地址和模型 ID。服务需要认证时，把 API Key 填入专用字段。界面会显示每次发送的目标。HTTPS 是默认选项，本地或内网 HTTP 需要显式确认。
+
+扩展直接向所选模型发送文字并在当前浏览器保存历史。所选服务可能按其数据政策保留收到的内容。可以取消请求或清理单轮、会话与全部本地历史。
+
 ## 验证
 
 - `npm run check`：TypeScript、ESLint、Prettier 检查。
 - `npm test -- tests/application.test.ts`：应用接口契约（真实 IndexedDB 语义的内存实现，重开数据库、隔离、身份补齐和并发编辑）。
 - `npm test -- tests/page-bridge.test.ts`：GitHub/Gitee 仓库及 Star 列表 DOM Adapter 的识别与安全降级。
 - `npm test -- tests/local-search.test.ts tests/background.test.ts`：结构化本地检索、全部字段/筛选/排序、部分同步、提交后更新与消息权限。
+- `npm test -- tests/ai-chat.test.ts`：对话与配置契约、三种协议 fixture、流式终止、取消与历史删除。
 - `npx playwright install chromium` 后，`npm run build && npm run test:smoke`：加载真实构建扩展，验证网页入口、动态列表、双平台隔离、权限开关、表单保存、重开、后台重启和识别失败。受控平台 DOM fixture 属于浏览器 Adapter seam，不等同于真实登录账号的 Star 验收。
 
 真实平台人工验收步骤见 [浏览器验收](docs/browser-acceptance.md)。本项目不需要云端密钥或自建后端。

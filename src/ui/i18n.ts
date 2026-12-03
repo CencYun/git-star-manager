@@ -1,3 +1,5 @@
+import type { AiProtocol } from '../application/ai-chat-types';
+
 export const en = {
   appName: 'Star Manager',
   tagline: 'A little context for every repository.',
@@ -412,6 +414,118 @@ export const en = {
   gistTooLarge:
     'Gist backup exceeds the 9 MiB file limit; select fewer scopes.',
   gistNotFound: 'The selected Gist or backup file was not found.',
+  aiChatTitle: 'AI chat',
+  aiIntro:
+    'Get text advice on organizing starred projects. The assistant works from the text you send.',
+  aiSidebar: 'Profiles and local history',
+  aiProfiles: 'AI profiles',
+  aiActiveProfile: 'Active AI profile',
+  aiChooseProfile: 'Choose a profile',
+  aiNewProfile: 'New profile',
+  aiEditProfile: 'Edit profile',
+  aiDeleteProfile: 'Delete profile',
+  aiDeleteProfileConfirm:
+    'Remove this profile and its saved API key from this browser?',
+  aiProfileSaved: 'Saved AI profile.',
+  aiProfileDeleted: 'Deleted AI profile.',
+  aiDiscardProfile: 'Discard the changes to this profile?',
+  aiDiscardDraft: 'Discard the unsent message?',
+  aiProfileName: 'Profile name',
+  aiProtocol: 'Protocol',
+  aiOpenAiChat: 'OpenAI Chat',
+  aiOpenAiResponses: 'OpenAI Responses',
+  aiAnthropicMessages: 'Anthropic Messages',
+  aiEndpoint: 'API endpoint',
+  aiEndpointHelp:
+    'Enter the full POST endpoint for this protocol. Put the API key in its own field.',
+  aiHttpWarning:
+    'I understand HTTP is unencrypted and trust this local or private-network endpoint.',
+  aiHttpTarget:
+    'This HTTP connection sends your message and any API key without transport encryption.',
+  aiModel: 'Model ID',
+  aiApiKey: 'API key',
+  aiKeyHelp:
+    'Enter the model service key. Leave this blank if the service needs no key.',
+  aiKeyStored: 'A key is saved in this browser. Enter a new key to replace it.',
+  aiRemoveKey: 'Remove saved API key',
+  aiStreamingCapability: 'This model supports streaming text',
+  aiStreaming: 'Streaming',
+  aiNonStreaming: 'Non-streaming',
+  aiSaveProfile: 'Save profile',
+  aiSavingProfile: 'Saving profile…',
+  aiHistory: 'Local history',
+  aiUntitledConversation: 'Conversation without a reply',
+  aiNewConversation: 'New conversation',
+  aiNoHistory: 'No saved conversations yet.',
+  aiClearHistory: 'Clear history',
+  aiClearHistoryConfirm:
+    'Permanently clear all AI conversation history from this browser?',
+  aiDeleteConversation: 'Delete conversation',
+  aiDeleteConversationConfirm:
+    'Permanently delete this conversation from the browser?',
+  aiDeleteTurn: 'Delete turn',
+  aiDeleteTurnConfirm: 'Delete this question and its reply from local history?',
+  aiHistoryDeleted: 'Local history removed.',
+  aiConversation: 'Conversation',
+  aiRequestTarget: 'Request target',
+  aiSelectBeforeSend: 'Select a profile to choose where your message will go.',
+  aiPrivacy:
+    'The extension sends requests directly to this endpoint and saves its history in this browser. The provider may retain the content you send under its own policy.',
+  aiContextHelp:
+    'Sending includes this message and recent completed turns for the same saved profile version. Enter API keys in the profile form only.',
+  aiMessage: 'Message',
+  aiSend: 'Send',
+  aiCancelRequest: 'Cancel request',
+  aiYou: 'You',
+  aiAssistant: 'Assistant',
+  aiRunning: 'Waiting for the model…',
+  aiSucceeded: 'Completed',
+  aiFailed: 'Request failed.',
+  aiCancelled: 'Request cancelled.',
+  aiInterrupted: 'Request interrupted.',
+  aiInterruptedHelp:
+    'Any received text is in local history. To try again, send a new message.',
+  aiGrantAccess: 'Allow access to this target',
+  aiPermissionGranted:
+    'Target access granted. Send the message again when ready.',
+  aiEndpointError:
+    'Enter a valid HTTPS endpoint, or use HTTP with a local or private-network address. Use a URL without credentials, a query, or a fragment.',
+  aiHttpConfirmationError:
+    'Confirm the local or private-network HTTP exception before saving.',
+  aiKeyTargetError:
+    'Changing the endpoint or protocol requires entering a key for the new target or removing the saved key.',
+  aiSecretError:
+    'Remove the saved key or token from the message or conversation before sending.',
+  aiBusyError:
+    'A request is still running. Cancel it or wait for it to finish.',
+  aiRedirectError:
+    'The endpoint returned a redirect. Verify the service and enter its final HTTPS or trusted local address.',
+  aiTruncatedError:
+    'The stream ended before the protocol reported completion. Check the connection or try non-streaming mode.',
+  aiCapabilityError:
+    'Check the endpoint, model ID, and protocol. If the model provides non-streaming text only, turn off streaming in the profile.',
+  aiTimeoutError:
+    'The model did not respond in time. Check the endpoint and service load, then try again.',
+  aiIncompleteError:
+    'The provider or the extension stopped before the reply finished. Try a shorter request or a model with more output capacity.',
+  aiProviderError:
+    'The service reported a failure. Check its status and the profile, then try again.',
+  aiPermissionError:
+    'Allow access to the displayed target in the extension, then try again.',
+  aiUnauthorizedError:
+    'The service rejected authentication. Check the API key and its access to this model.',
+  aiInvalidResponseError:
+    'The response format did not match the selected protocol. Check the endpoint and the streaming setting.',
+  aiNetworkError:
+    'Could not reach the model service. Check its address, certificate, and your network connection.',
+  aiRateLimitError:
+    'The model service is busy or has reached its quota. Check the quota or try again later.',
+  aiConflictError:
+    'The profile or conversation changed in another tab. Check the displayed target and try again.',
+  aiNotFoundError:
+    'The profile or conversation is unavailable. Choose an item from the current list.',
+  aiInvalidError:
+    'Check the profile fields or message length. An API key must use printable ASCII without spaces.',
 } as const;
 
 const zh: Record<keyof typeof en, string> = {
@@ -804,6 +918,95 @@ const zh: Record<keyof typeof en, string> = {
     '此备份未加密。仅对可信的 Secret Gist 启用高级选项；公开 Gist 中的明文会被拒绝。',
   gistTooLarge: 'Gist 备份超过 9 MiB 文件限制；请减少备份范围。',
   gistNotFound: '找不到所选 Gist 或备份文件。',
+  aiChatTitle: 'AI 对话',
+  aiIntro: '获取 Star 项目整理建议。助手仅根据你发送的文字提供建议。',
+  aiSidebar: '配置和本地历史',
+  aiProfiles: 'AI 配置',
+  aiActiveProfile: '当前 AI 配置',
+  aiChooseProfile: '选择一个配置',
+  aiNewProfile: '新建配置',
+  aiEditProfile: '编辑配置',
+  aiDeleteProfile: '删除配置',
+  aiDeleteProfileConfirm: '从此浏览器删除此配置及其 API Key？',
+  aiProfileSaved: 'AI 配置已保存。',
+  aiProfileDeleted: 'AI 配置已删除。',
+  aiDiscardProfile: '放弃尚未保存的配置改动？',
+  aiDiscardDraft: '放弃尚未发送的消息？',
+  aiProfileName: '配置名称',
+  aiProtocol: '协议',
+  aiOpenAiChat: 'OpenAI Chat',
+  aiOpenAiResponses: 'OpenAI Responses',
+  aiAnthropicMessages: 'Anthropic Messages',
+  aiEndpoint: 'API 地址',
+  aiEndpointHelp: '填写此协议的完整 POST 地址。API Key 请填入专用字段。',
+  aiHttpWarning: '我了解 HTTP 不加密，并信任此本地或内网地址。',
+  aiHttpTarget: '此 HTTP 连接会以未加密的方式传输消息和 API Key（如有）。',
+  aiModel: '模型 ID',
+  aiApiKey: 'API Key',
+  aiKeyHelp: '填写模型服务的 API Key。服务无需密钥时可留空。',
+  aiKeyStored: '此浏览器已保存密钥。输入新密钥可替换。',
+  aiRemoveKey: '移除已保存的 API Key',
+  aiStreamingCapability: '此模型支持流式文本',
+  aiStreaming: '流式',
+  aiNonStreaming: '非流式',
+  aiSaveProfile: '保存配置',
+  aiSavingProfile: '正在保存配置…',
+  aiHistory: '本地历史',
+  aiUntitledConversation: '未收到回复的会话',
+  aiNewConversation: '新对话',
+  aiNoHistory: '暂无已保存的会话。',
+  aiClearHistory: '清空历史',
+  aiClearHistoryConfirm: '永久清空此浏览器中的所有 AI 对话历史？',
+  aiDeleteConversation: '删除会话',
+  aiDeleteConversationConfirm: '从此浏览器永久删除这段会话？',
+  aiDeleteTurn: '删除此轮',
+  aiDeleteTurnConfirm: '从本地历史删除此问题及其回复？',
+  aiHistoryDeleted: '所选本地历史已删除。',
+  aiConversation: '对话',
+  aiRequestTarget: '请求目标',
+  aiSelectBeforeSend: '请选择配置以指定消息发送目标。',
+  aiPrivacy:
+    '请求由扩展直接发往此地址，扩展的历史保存在此浏览器中。服务商可能按其政策保留你发送的内容。',
+  aiContextHelp:
+    '发送内容包括本次消息和此会话中使用同一配置版本的近期完整对话。API Key 仅填入配置表单。',
+  aiMessage: '消息',
+  aiSend: '发送',
+  aiCancelRequest: '取消请求',
+  aiYou: '你',
+  aiAssistant: '助手',
+  aiRunning: '正在等待模型回复…',
+  aiSucceeded: '已完成',
+  aiFailed: '请求失败。',
+  aiCancelled: '请求已取消。',
+  aiInterrupted: '请求已中断。',
+  aiInterruptedHelp:
+    '已收到的文字会保留在本地历史中。若要重试，请手动发送新消息。',
+  aiGrantAccess: '允许访问此目标',
+  aiPermissionGranted: '目标访问权限已允许。准备好后可重新发送。',
+  aiEndpointError:
+    '请输入有效的 HTTPS 地址，或使用本地及内网 HTTP 地址。URL 中请勿包含凭据、查询参数或片段。',
+  aiHttpConfirmationError: '保存前请确认本地或内网 HTTP 例外。',
+  aiKeyTargetError:
+    '更改地址或协议时，请输入新目标的密钥，或移除已保存的密钥。',
+  aiSecretError: '发送前请从消息或会话中移除已保存的密钥或 Token。',
+  aiBusyError: '请求仍在运行。请取消或等待完成。',
+  aiRedirectError:
+    '接口返回了重定向。请核对服务并填入最终 HTTPS 地址或可信本地地址。',
+  aiTruncatedError: '流在协议确认完成前结束。请检查连接，或尝试非流式模式。',
+  aiCapabilityError:
+    '请核对接口地址、模型 ID 和协议。若模型只提供非流式文本，请关闭配置中的流式选项。',
+  aiTimeoutError: '模型响应超时。请检查地址和服务负载后重试。',
+  aiIncompleteError: '回复尚未完整生成。请缩短请求，或选择输出容量更大的模型。',
+  aiProviderError: '模型服务报告失败。请检查服务状态和配置后重试。',
+  aiPermissionError: '请允许扩展访问所示目标后重试。',
+  aiUnauthorizedError: '服务拒绝认证。请检查 API Key 及其模型权限。',
+  aiInvalidResponseError: '响应格式与所选协议不符。请检查地址和流式设置。',
+  aiNetworkError: '无法连接模型服务。请检查地址、证书及网络连接。',
+  aiRateLimitError: '模型服务繁忙或已达配额。请检查配额或稍后重试。',
+  aiConflictError: '配置或会话已在其他标签页更新。请核对所示目标后重试。',
+  aiNotFoundError: '找不到该配置或会话。请从当前列表重新选择。',
+  aiInvalidError:
+    '请检查配置字段或消息长度。API Key 仅接受不含空格的可打印 ASCII 字符。',
 };
 
 export type TranslationKey = keyof typeof en;
@@ -858,4 +1061,40 @@ export function errorKey(error: unknown): TranslationKey {
     default:
       return 'unknownError';
   }
+}
+
+export const aiProtocolKeys = {
+  'openai-chat': 'aiOpenAiChat',
+  'openai-responses': 'aiOpenAiResponses',
+  'anthropic-messages': 'aiAnthropicMessages',
+} as const satisfies Record<AiProtocol, TranslationKey>;
+
+const aiErrorKeys = new Map<string, TranslationKey>([
+  ['ai-endpoint', 'aiEndpointError'],
+  ['ai-http-confirmation', 'aiHttpConfirmationError'],
+  ['ai-key-target', 'aiKeyTargetError'],
+  ['ai-secret', 'aiSecretError'],
+  ['ai-busy', 'aiBusyError'],
+  ['ai-interrupted', 'aiInterruptedHelp'],
+  ['ai-redirect', 'aiRedirectError'],
+  ['ai-stream-truncated', 'aiTruncatedError'],
+  ['ai-capability', 'aiCapabilityError'],
+  ['ai-timeout', 'aiTimeoutError'],
+  ['ai-incomplete', 'aiIncompleteError'],
+  ['ai-provider', 'aiProviderError'],
+  ['permission', 'aiPermissionError'],
+  ['unauthorized', 'aiUnauthorizedError'],
+  ['invalid-response', 'aiInvalidResponseError'],
+  ['network', 'aiNetworkError'],
+  ['rate-limited', 'aiRateLimitError'],
+  ['conflict', 'aiConflictError'],
+  ['not-found', 'aiNotFoundError'],
+  ['invalid', 'aiInvalidError'],
+]);
+
+export function aiErrorKey(error: unknown): TranslationKey {
+  return (
+    (error instanceof Error ? aiErrorKeys.get(error.message) : undefined) ??
+    errorKey(error)
+  );
 }

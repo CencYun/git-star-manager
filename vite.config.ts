@@ -13,6 +13,7 @@ export default defineConfig({
         manager: resolve(import.meta.dirname, 'manager.html'),
         popup: resolve(import.meta.dirname, 'popup.html'),
         editor: resolve(import.meta.dirname, 'editor.html'),
+        ai: resolve(import.meta.dirname, 'ai.html'),
         'service-worker': resolve(
           import.meta.dirname,
           'src/entrypoints/background.ts',
