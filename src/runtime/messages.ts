@@ -7,6 +7,9 @@ import type {
   GistBackupRestore,
   GistBackupStatus,
   GistSummary,
+  GistSyncStatus,
+  GistSyncChoice,
+  GistSyncConflict,
 } from '../application/types';
 import type {
   AppSnapshot,
@@ -30,6 +33,19 @@ export type AppRequest =
   | { type: 'backup-export'; scopes: BackupScopeSelection[] }
   | { type: 'backup-preview'; document: unknown; strategy: BackupMergeStrategy }
   | { type: 'backup-import'; document: unknown; strategy: BackupMergeStrategy }
+  | { type: 'gist-sync-status' }
+  | { type: 'gist-sync-summary' }
+  | {
+      type: 'gist-sync-configure';
+      gistId: string;
+      scopes: BackupScopeSelection[];
+      enabled: boolean;
+    }
+  | { type: 'gist-sync-unlock'; gistId: string; password: string }
+  | { type: 'gist-sync-lock' }
+  | { type: 'gist-sync-run' }
+  | { type: 'gist-sync-conflicts' }
+  | { type: 'gist-sync-resolve'; choice: GistSyncChoice }
   | { type: 'gist-backup-status' }
   | { type: 'gist-backup-authorize'; token: string }
   | { type: 'gist-backup-disconnect' }
@@ -50,7 +66,7 @@ export type AppRequest =
       allowUnencrypted: boolean;
       strategy: BackupMergeStrategy;
     }
-  | { type: 'gist-backup-content'; gistId: string }
+  | { type: 'gist-backup-content'; gistId: string; password?: string }
   | { type: 'gist-backup-raw-required'; gistId: string }
   | { type: 'gist-backup-delete'; gistId: string }
   | { type: 'search'; query: LocalSearchQuery }
@@ -99,6 +115,8 @@ export type RpcResult<T> =
         | 'backup-decrypt'
         | 'backup-unencrypted'
         | 'gist-too-large'
+        | 'gist-sync-base'
+        | 'gist-sync-active'
         | 'not-found';
     };
 
@@ -106,6 +124,14 @@ export interface ResponseValues {
   'backup-export': BackupDocument;
   'backup-preview': BackupPreview;
   'backup-import': BackupImportResult;
+  'gist-sync-status': GistSyncStatus;
+  'gist-sync-summary': { conflictCount: number };
+  'gist-sync-configure': null;
+  'gist-sync-unlock': null;
+  'gist-sync-lock': null;
+  'gist-sync-run': null;
+  'gist-sync-conflicts': GistSyncConflict[];
+  'gist-sync-resolve': null;
   'gist-backup-status': GistBackupStatus;
   'gist-backup-authorize': GistBackupStatus;
   'gist-backup-disconnect': GistBackupStatus;

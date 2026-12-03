@@ -33,11 +33,7 @@ function unbase64(
   value: string,
   expectedLength?: number,
 ): Uint8Array<ArrayBuffer> {
-  if (
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-      value,
-    )
-  )
+  if (value.length % 4 !== 0 || /[^A-Za-z0-9+/=]/.test(value))
     throw new ApplicationError('invalid');
   let binary: string;
   try {
@@ -94,8 +90,14 @@ export async function encryptBackup(
   document: BackupDocument,
   password: string,
 ): Promise<EncryptedBackupEnvelope> {
-  const backup = parseBackup(document);
-  const plaintext = new TextEncoder().encode(JSON.stringify(backup));
+  return encryptBackupPayload(parseBackup(document), password);
+}
+
+export async function encryptBackupPayload(
+  document: object,
+  password: string,
+): Promise<EncryptedBackupEnvelope> {
+  const plaintext = new TextEncoder().encode(JSON.stringify(document));
   if (plaintext.byteLength > MAX_BACKUP_BYTES)
     throw new ApplicationError('invalid');
   const salt = new Uint8Array(new ArrayBuffer(16));
@@ -136,6 +138,13 @@ export async function decryptBackup(
     return parseBackup(value);
   }
 
+  return parseBackup(await decryptBackupPayload(value, password));
+}
+
+export async function decryptBackupPayload(
+  value: unknown,
+  password: string,
+): Promise<unknown> {
   const parsed = envelopeSchema.safeParse(value);
   if (!parsed.success) throw new ApplicationError('invalid');
   const envelope = parsed.data;
@@ -157,13 +166,11 @@ export async function decryptBackup(
   } catch {
     throw new ApplicationError('backup-decrypt');
   }
-  let document: unknown;
   try {
-    document = JSON.parse(
+    return JSON.parse(
       new TextDecoder('utf-8', { fatal: true }).decode(plaintext),
     );
   } catch {
     throw new ApplicationError('backup-decrypt');
   }
-  return parseBackup(document);
 }

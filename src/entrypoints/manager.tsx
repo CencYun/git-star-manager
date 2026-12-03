@@ -1,4 +1,8 @@
 import { Manager } from '../ui/app';
+import {
+  GistSyncConflictsPage,
+  isGistSyncConflictsPage,
+} from '../ui/gist-sync-conflicts';
 import { mount } from '../ui/mount';
 
-mount(<Manager />);
+mount(isGistSyncConflictsPage() ? <GistSyncConflictsPage /> : <Manager />);

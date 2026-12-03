@@ -18,6 +18,9 @@ import type {
   GistBackupRestore,
   GistBackupStatus,
   GistSummary,
+  GistSyncStatus,
+  GistSyncConflict,
+  GistSyncChoice,
 } from './types';
 
 /** Shared observable application interface used by every React surface. */
@@ -31,6 +34,19 @@ export interface ApplicationClient {
     input: unknown,
     strategy: BackupMergeStrategy,
   ): Promise<BackupImportResult>;
+  getGistSyncStatus(): Promise<GistSyncStatus>;
+  getGistSyncSummary(): Promise<{ conflictCount: number }>;
+  configureGistSync(
+    gistId: string,
+    scopes: BackupScopeSelection[],
+    enabled: boolean,
+  ): Promise<void>;
+  unlockGistSync(gistId: string, password: string): Promise<void>;
+  lockGistSync(): Promise<void>;
+  runGistSync(): Promise<void>;
+  getGistSyncConflicts(): Promise<GistSyncConflict[]>;
+  resolveGistSyncConflict(choice: GistSyncChoice): Promise<void>;
+  downloadGistBackup(gistId: string, password?: string): Promise<string>;
   getGistBackupStatus(): Promise<GistBackupStatus>;
   authorizeGistBackup(token: string): Promise<GistBackupStatus>;
   disconnectGistBackup(): Promise<GistBackupStatus>;
@@ -54,7 +70,6 @@ export interface ApplicationClient {
     rawAllowed: boolean;
   }>;
   requestGistRawPermission(): Promise<void>;
-  downloadGistBackup(gistId: string): Promise<string>;
   deleteGistBackup(gistId: string): Promise<GistBackupStatus>;
   getSnapshot(): AppSnapshot | null;
   subscribe(listener: () => void): () => void;

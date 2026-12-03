@@ -389,6 +389,18 @@
     max-width: 100%;
     font-size: var(--sm-text-sm);
   }
+  .sm-sync-comparison {
+    margin-block: 1rem;
+    overflow-wrap: anywhere;
+  }
+  .sm-sync-comparison .sm-sync-version {
+    align-items: start;
+  }
+  .sm-sync-version-value {
+    display: block;
+    white-space: pre-wrap;
+  }
+
   .sm-backup-preview {
     display: grid;
     gap: 0.65rem;

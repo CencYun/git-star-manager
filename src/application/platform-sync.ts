@@ -43,12 +43,19 @@ export interface Clock {
   now(): Date;
 }
 
+export interface GistSyncUnlockStore {
+  get(): Promise<{ gistId: string; password: string } | null>;
+  set(value: { gistId: string; password: string } | null): Promise<void>;
+}
+
 export interface ApplicationDependencies {
   adapters?: Record<Platform, PlatformAdapter>;
   credentials?: CredentialStore;
   clock?: Clock;
   onSyncProgress?: () => void;
   gistBackup?: GistBackupOperations;
+  gistSyncUnlock?: GistSyncUnlockStore;
+  onGistSyncProgress?: () => void;
 }
 
 export class PlatformAdapterError extends Error {

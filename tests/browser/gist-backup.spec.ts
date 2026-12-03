@@ -141,13 +141,16 @@ function gistApi(gists: Map<string, FixtureGist>) {
     }
     if (method === 'PATCH') {
       const body = request.postDataJSON() as {
-        files: Record<string, { content: string }>;
+        files: Record<string, { content: string } | null>;
       };
-      const content = body.files['star-manager-backup.json']?.content;
-      if (content) {
-        const file = existing.files['star-manager-backup.json'];
-        if (!file) throw new Error('Backup file missing from Gist fixture');
-        file.content = content;
+      for (const [filename, file] of Object.entries(body.files)) {
+        if (file)
+          existing.files[filename] = {
+            filename,
+            content: file.content,
+            truncated: false,
+          };
+        else delete existing.files[filename];
       }
       await route.fulfill({ json: existing });
       return;
@@ -432,5 +435,151 @@ test('encrypted Gist backup restores manually between independent browser profil
   } finally {
     await recoveryContext?.close();
     await rm(profile, { recursive: true, force: true });
+  }
+});
+
+test('auto sync status and field selection converge between independent extension profiles', async ({
+  context,
+  extensionId,
+  playwright,
+}) => {
+  test.setTimeout(45_000);
+  const gists = new Map<string, FixtureGist>();
+  const dist = resolve('dist');
+  const destination = await playwright.chromium.launchPersistentContext('', {
+    channel: 'chromium',
+    headless: true,
+    args: ['--disable-extensions-except=' + dist, '--load-extension=' + dist],
+  });
+  try {
+    await Promise.all(
+      [context, destination].map(async (browser) => {
+        await allowGistOrigins(browser, extensionId);
+        await browser.route('https://api.github.com/**', gistApi(gists));
+      }),
+    );
+    const [a, b] = await Promise.all([
+      context.newPage(),
+      destination.newPage(),
+    ]);
+    await Promise.all([
+      openManager(a, extensionId),
+      openManager(b, extensionId),
+    ]);
+    for (const page of [a, b]) {
+      await page
+        .getByLabel('Personal access token with gist scope')
+        .fill(gistToken);
+      await page
+        .getByRole('button', { name: 'Authorize Gist', exact: true })
+        .click();
+      await expect(
+        page.getByText(/Gist authorization identity: backup-owner/),
+      ).toBeVisible();
+    }
+    await addRecord(a, 'https://github.com/shared/project', 'Common baseline');
+    const password = (page: Page) =>
+      page.getByLabel('Independent backup passphrase');
+    const status = (page: Page) =>
+      page.getByRole('status', { name: 'Automatic Gist sync' });
+    await password(a).fill(passphrase);
+    await a
+      .getByRole('button', { name: 'Create separate Gist backup' })
+      .click();
+    await expect(a.getByText('Gist backup uploaded.')).toBeVisible();
+    await b.getByRole('button', { name: 'List my Gists' }).click();
+    await b.getByLabel('Backup target Gist').selectOption('fixture-1');
+    await password(b).fill(passphrase);
+    await b.getByRole('button', { name: 'Preview Gist restore' }).click();
+    await b
+      .getByRole('button', { name: 'Confirm import', exact: true })
+      .click();
+    await b
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Continue', exact: true })
+      .click();
+    await b.getByLabel('Library filter').selectOption({ label: 'All records' });
+    await expect(
+      b.getByRole('textbox', { name: 'Note', exact: true }),
+    ).toHaveValue('Common baseline');
+    const enable = (page: Page) =>
+      page.getByRole('button', { name: 'Enable automatic sync', exact: true });
+    const unlock = (page: Page) =>
+      page.getByRole('button', { name: 'Unlock automatic sync', exact: true });
+    const run = (page: Page) =>
+      page.getByRole('button', { name: 'Sync now', exact: true });
+    for (const page of [a, b]) {
+      await enable(page).click();
+      await expect(status(page)).toContainText('Backup password locked');
+      await password(page).fill(passphrase);
+      await unlock(page).click();
+      await expect(status(page)).toHaveText('Changes pending');
+      await run(page).click();
+      await expect(status(page)).toHaveText('Sync up to date');
+    }
+    await b
+      .getByRole('button', { name: 'Lock automatic sync', exact: true })
+      .click();
+    const saveNote = async (page: Page, note: string) => {
+      await page.getByRole('textbox', { name: 'Note', exact: true }).fill(note);
+      await page
+        .getByRole('button', { name: 'Save record', exact: true })
+        .click();
+      await expect(
+        page.getByText('Saved locally', { exact: true }),
+      ).toBeVisible();
+    };
+    await saveNote(b, 'Device B note');
+    await expect(status(b)).toContainText('Changes pending');
+    await saveNote(a, 'Device A note');
+    await run(a).click();
+    await expect(status(a)).toHaveText('Sync up to date');
+    await password(b).fill(passphrase);
+    await unlock(b).click();
+    const managerLink = b.getByRole('link', { name: 'Sync conflicts (1)' });
+    await expect(managerLink).toBeVisible();
+    const popup = await destination.newPage();
+    await popup.goto(`chrome-extension://${extensionId}/popup.html`);
+    await expect(
+      popup.getByRole('link', { name: 'Sync conflicts (1)' }),
+    ).toBeVisible();
+    await expect(popup.getByText('Device A note')).toHaveCount(0);
+    const opened = destination.waitForEvent('page');
+    await managerLink.click();
+    const comparisons = await opened;
+    await expect(
+      comparisons.getByRole('heading', { name: 'Sync conflicts (1)' }),
+    ).toBeVisible();
+    await expect(
+      comparisons.getByRole('radio', { name: /This device.*Device B note/ }),
+    ).toBeVisible();
+    await comparisons
+      .getByRole('radio', { name: /Cloud version.*Device A note/ })
+      .check();
+    await comparisons
+      .getByRole('button', { name: 'Confirm selected version' })
+      .click();
+    await comparisons
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Continue', exact: true })
+      .click();
+    await expect(
+      comparisons.getByText('No unresolved sync conflicts.'),
+    ).toBeVisible();
+    await expect(status(b)).toHaveText('Sync up to date');
+    await run(a).click();
+    await expect(status(a)).toHaveText('Sync up to date');
+    for (const page of [a, b]) {
+      const snapshot = await rpc(page, { type: 'snapshot' });
+      expect(snapshot.projects[0]?.record.note).toBe('Device A note');
+      expect(
+        (await rpc(page, { type: 'gist-sync-summary' })).conflictCount,
+      ).toBe(0);
+    }
+    await expect(
+      popup.getByRole('link', { name: 'Sync conflicts (1)' }),
+    ).toHaveCount(0);
+  } finally {
+    await destination.close();
   }
 });

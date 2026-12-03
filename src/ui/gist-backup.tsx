@@ -5,6 +5,7 @@ import type {
   BackupScopeSelection,
   GistBackupStatus,
   GistSummary,
+  PlatformAccount,
 } from '../application/types';
 import { applicationClient } from '../runtime/client';
 import { errorKey, type TranslationKey } from './i18n';
@@ -12,6 +13,7 @@ import { useConfirmation } from './confirmation';
 import { Button, Notice } from './primitives';
 import { useUI } from './provider';
 import { BackupPreviewDetails } from './backup-preview';
+import { GistSyncControls, useGistSyncStatus } from './gist-sync';
 
 type ScopeOption = {
   key: string;
@@ -53,8 +55,30 @@ function restoredScopeLabels(
   ];
 }
 
+function restoredScopeOptions(
+  document: BackupDocument,
+  accounts: PlatformAccount[],
+): BackupScopeSelection[] {
+  return document.projects.map(({ repository: { platform }, scope }) => {
+    if (scope.kind === 'unclaimed') return { platform, ...scope };
+    const account = accounts.find(
+      (item) =>
+        item.platform === platform &&
+        item.platformUserId === scope.platformUserId,
+    );
+    return account
+      ? { kind: 'platform-account', platform, accountId: account.id }
+      : {
+          kind: 'pending-account',
+          platform,
+          login: scope.login,
+          ...(scope.platformUserId && { platformUserId: scope.platformUserId }),
+        };
+  });
+}
+
 export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
-  const { t, preferences } = useUI();
+  const { t, preferences, snapshot } = useUI();
   const { confirm, confirmation } = useConfirmation();
   const [backupStatus, setBackupStatus] = useState<GistBackupStatus | null>(
     null,
@@ -70,6 +94,7 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
   const [strategy, setStrategy] = useState<BackupMergeStrategy>('merge-fields');
   const [restore, setRestore] = useState<{
     document: BackupDocument;
+    syncConflictCount?: number;
     preview: Awaited<
       ReturnType<typeof applicationClient.restoreGistBackup>
     >['preview'];
@@ -77,37 +102,52 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<TranslationKey | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const defaultScopeKeys = useMemo(
-    () =>
-      scopes
-        .filter((scope) => scope.selection.platform === 'github')
-        .map((scope) => scope.key),
-    [scopes],
+  const { status: syncStatus, setStatus: setSyncStatus } = useGistSyncStatus(
+    backupStatus?.target?.id ?? null,
   );
-  const scopeLabels = useMemo(
-    () => new Map(scopes.map((scope) => [scope.key, scope.label] as const)),
-    [scopes],
+  const configuredScopes =
+    syncStatus?.enabled && syncStatus.targetId === backupStatus?.target?.id
+      ? syncStatus.scopes
+      : undefined;
+  const scopeOptions = useMemo(() => {
+    const options = new Map(scopes.map((option) => [option.key, option]));
+    const available = [
+      ...(backupStatus?.scopes ?? []),
+      ...(configuredScopes ?? []),
+      ...(restore
+        ? restoredScopeOptions(restore.document, snapshot?.accounts ?? [])
+        : []),
+    ];
+    for (const selection of available) {
+      const key = JSON.stringify(selection);
+      if (!options.has(key))
+        options.set(key, {
+          key,
+          selection,
+          label: scopeLabel(selection, new Map(), t),
+        });
+    }
+    return [...options.values()];
+  }, [scopes, backupStatus, configuredScopes, restore, snapshot, t]);
+  const scopeLabels = new Map(
+    scopeOptions.map((scope) => [scope.key, scope.label] as const),
   );
-  const checkedScopeKeys = selectedScopeKeys ?? defaultScopeKeys;
-  const checkedScopes = useMemo(
-    () => new Set(checkedScopeKeys),
-    [checkedScopeKeys],
-  );
-  const selectedScopes = useMemo(
-    () =>
-      scopes
-        .filter((scope) => checkedScopes.has(scope.key))
-        .map((scope) => scope.selection),
-    [checkedScopes, scopes],
-  );
+  const defaults = configuredScopes ?? backupStatus?.scopes;
+  const checkedScopeKeys =
+    selectedScopeKeys ??
+    (defaults?.length
+      ? defaults.map((scope) => JSON.stringify(scope))
+      : scopeOptions
+          .filter(({ selection }) => selection.platform === 'github')
+          .map(({ key }) => key));
+  const checkedScopes = new Set(checkedScopeKeys);
+  const selectedScopes = scopeOptions
+    .filter(({ key }) => checkedScopes.has(key))
+    .map(({ selection }) => selection);
 
   function updateStatus(value: GistBackupStatus) {
     setBackupStatus(value);
-    setSelectedScopeKeys(
-      value.scopes.length
-        ? value.scopes.map((scope) => JSON.stringify(scope))
-        : null,
-    );
+    setSelectedScopeKeys(null);
   }
 
   useEffect(() => {
@@ -310,7 +350,7 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
     setError(null);
     try {
       setRestore({
-        document: restore.document,
+        ...restore,
         preview: await applicationClient.previewBackup(restore.document, next),
       });
     } catch (cause) {
@@ -322,7 +362,12 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
   }
 
   async function confirmRestore() {
-    if (!restore || !(await confirm(t.backupImportConfirm))) return;
+    if (
+      !restore ||
+      restore.syncConflictCount ||
+      !(await confirm(t.backupImportConfirm))
+    )
+      return;
     setBusy('import');
     setError(null);
     setMessage(null);
@@ -355,7 +400,10 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
         return;
       }
       setRawAccessRequired(false);
-      const content = await applicationClient.downloadGistBackup(gistId);
+      const content = await applicationClient.downloadGistBackup(
+        gistId,
+        password,
+      );
       const url = URL.createObjectURL(
         new Blob([content], { type: 'application/json' }),
       );
@@ -365,6 +413,7 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
       link.click();
       window.setTimeout(() => URL.revokeObjectURL(url), 0);
       setMessage(t.gistDownloadDone);
+      setPassword('');
     } catch (cause) {
       setError(errorKey(cause));
     } finally {
@@ -512,7 +561,7 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
       )}
       <fieldset className="sm-backup-scopes" disabled={busy !== null}>
         <legend>{t.gistBackupScopes}</legend>
-        {scopes.map((scope) => (
+        {scopeOptions.map((scope) => (
           <label key={scope.key}>
             <input
               type="checkbox"
@@ -601,6 +650,16 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
           {t.gistDelete}
         </Button>
       </div>
+      <GistSyncControls
+        target={backupStatus?.identity ? (selectedGistOption ?? null) : null}
+        status={syncStatus}
+        setStatus={setSyncStatus}
+        scopes={selectedScopes}
+        password={password}
+        clearPassword={() => setPassword('')}
+        disabled={busy !== null}
+        allowRaw={allowRawPermission}
+      />
       {rawAccessRequired && (
         <div className="sm-backup-preview">
           <p className="sm-help" role="status">
@@ -635,9 +694,12 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
             </select>
           </label>
           <BackupPreviewDetails preview={restore.preview} t={t} />
+          {Boolean(restore.syncConflictCount) && (
+            <Notice danger>{t.gistSyncRestoreConflicts}</Notice>
+          )}
           <Button
             variant="primary"
-            disabled={busy !== null}
+            disabled={busy !== null || Boolean(restore.syncConflictCount)}
             onClick={() => void confirmRestore()}
           >
             {t.backupConfirmImport}

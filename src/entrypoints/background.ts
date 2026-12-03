@@ -9,6 +9,10 @@ import {
 } from '../platform/gist-backup';
 import { z } from 'zod';
 import { createApplication } from '../application/application';
+import {
+  gistSyncChoiceSchema,
+  gistSyncIdSchema,
+} from '../application/gist-sync-versions';
 import { localSearchQuerySchema } from '../application/local-search';
 import {
   PlatformAdapterError,
@@ -54,6 +58,11 @@ const credentials: CredentialStore = {
   },
 };
 const gistStorageKey = 'gist-backup';
+const gistUnlockKey = 'gist-sync-unlock';
+const gistUnlockSchema = z.strictObject({
+  gistId: gistSyncIdSchema,
+  password: z.string().min(1).max(1024),
+});
 const gistStorage: GistBackupStorage = {
   async get() {
     await credentialsReady;
@@ -85,12 +94,28 @@ const application = createApplication('star-manager', {
   credentials,
   onSyncProgress: notifyChanges,
   gistBackup: gistBackups,
+  gistSyncUnlock: {
+    async get() {
+      const value = gistUnlockSchema.safeParse(
+        (await chrome.storage.session.get(gistUnlockKey))[gistUnlockKey],
+      );
+      return value.success ? value.data : null;
+    },
+    async set(value) {
+      if (value) await chrome.storage.session.set({ [gistUnlockKey]: value });
+      else await chrome.storage.session.remove(gistUnlockKey);
+    },
+  },
+  onGistSyncProgress() {
+    notifyChanges();
+    void reconcileGistSyncAlarm().catch(() => undefined);
+  },
 });
 const revision = z.number().int().nonnegative();
 const projectId = z.string().uuid();
 const accountId = z.string().uuid();
 const platform = z.enum(['github', 'gitee']);
-const gistId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const gistId = gistSyncIdSchema;
 const messageSchema = z.discriminatedUnion('type', [
   z.strictObject({
     channel: z.literal(CHANNEL),
@@ -108,6 +133,43 @@ const messageSchema = z.discriminatedUnion('type', [
     type: z.literal('backup-import'),
     document: z.unknown(),
     strategy: backupMergeStrategySchema,
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-sync-status'),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-sync-summary'),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-sync-configure'),
+    gistId,
+    scopes: z.array(backupScopeSelectionSchema).max(MAX_BACKUP_SCOPES),
+    enabled: z.boolean(),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-sync-unlock'),
+    ...gistUnlockSchema.shape,
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-sync-lock'),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-sync-run'),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-sync-conflicts'),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-sync-resolve'),
+    choice: gistSyncChoiceSchema,
   }),
   z.strictObject({
     channel: z.literal(CHANNEL),
@@ -152,6 +214,7 @@ const messageSchema = z.discriminatedUnion('type', [
     channel: z.literal(CHANNEL),
     type: z.literal('gist-backup-content'),
     gistId,
+    password: z.string().min(1).max(1024).optional(),
   }),
   z.strictObject({
     channel: z.literal(CHANNEL),
@@ -437,7 +500,50 @@ async function resumeBackgroundSync(): Promise<void> {
   await reconcileSyncAlarm();
 }
 
+const GIST_SYNC_ALARM = 'star-manager-gist-sync';
+const GIST_ALARM_FLOOR = 60_000;
+let gistAlarmQueue: Promise<void> = Promise.resolve();
+let gistDebounceTimer: ReturnType<typeof setTimeout> | undefined;
+
+function wakeGistSync() {
+  void application
+    .runGistSync()
+    .finally(reconcileGistSyncAlarm)
+    .catch(() => undefined);
+}
+
+function reconcileGistSyncAlarm(): Promise<void> {
+  const next = gistAlarmQueue.then(async () => {
+    const status = await application.getGistSyncStatus();
+    clearTimeout(gistDebounceTimer);
+    const alarm = await chrome.alarms.get(GIST_SYNC_ALARM);
+    if (status.nextRunAt === null) {
+      if (alarm) await chrome.alarms.clear(GIST_SYNC_ALARM);
+      return;
+    }
+    const now = Date.now();
+    const running = status.state === 'syncing';
+    if (!running && status.nextRunAt < now + GIST_ALARM_FLOOR)
+      gistDebounceTimer = setTimeout(
+        wakeGistSync,
+        Math.max(0, status.nextRunAt - now),
+      );
+    // Chrome may suspend the worker before its short timer fires. The alarm
+    // always backs it up and also recovers a checkpoint interrupted mid-run.
+    const when = Math.max(status.nextRunAt, now + GIST_ALARM_FLOOR);
+    if (
+      !alarm ||
+      alarm.scheduledTime < now ||
+      alarm.scheduledTime > when + 1000
+    )
+      await chrome.alarms.create(GIST_SYNC_ALARM, { when });
+  });
+  gistAlarmQueue = next.catch(() => undefined);
+  return next;
+}
+
 chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === GIST_SYNC_ALARM) wakeGistSync();
   if (alarm.name === SYNC_ALARM)
     void resumeBackgroundSync().catch(() => undefined);
 });
@@ -449,6 +555,7 @@ chrome.runtime.onInstalled.addListener(() => {
 });
 // Alarms can be lost on restart; rebuild from durable schedules and leases.
 void reconcileSyncAlarm().catch(() => undefined);
+void reconcileGistSyncAlarm().catch(() => undefined);
 
 async function handle(
   raw: unknown,
@@ -471,7 +578,9 @@ async function handle(
   )
     throw new ApplicationError('forbidden');
   if (
-    message.type.startsWith('gist-backup-') &&
+    (message.type.startsWith('gist-backup-') ||
+      (message.type.startsWith('gist-sync-') &&
+        message.type !== 'gist-sync-summary')) &&
     (!sender.url || new URL(sender.url).pathname !== '/manager.html')
   )
     throw new ApplicationError('forbidden');
@@ -488,6 +597,33 @@ async function handle(
       notifyChanges();
       return result;
     }
+    case 'gist-sync-status':
+      return application.getGistSyncStatus();
+    case 'gist-sync-summary': {
+      const { conflictCount } = await application.getGistSyncStatus();
+      return { conflictCount };
+    }
+    case 'gist-sync-configure':
+      await application.configureGistSync(
+        message.gistId,
+        message.scopes,
+        message.enabled,
+      );
+      return null;
+    case 'gist-sync-unlock':
+      await application.unlockGistSync(message.gistId, message.password);
+      return null;
+    case 'gist-sync-lock':
+      await application.lockGistSync();
+      return null;
+    case 'gist-sync-run':
+      void application.runGistSync(true).catch(() => undefined);
+      return null;
+    case 'gist-sync-conflicts':
+      return application.getGistSyncConflicts();
+    case 'gist-sync-resolve':
+      await application.resolveGistSyncConflict(message.choice);
+      return null;
     case 'gist-backup-status':
       return application.getGistBackupStatus();
     case 'gist-backup-authorize':
@@ -514,7 +650,7 @@ async function handle(
         message.strategy,
       );
     case 'gist-backup-content':
-      return application.downloadGistBackup(message.gistId);
+      return application.downloadGistBackup(message.gistId, message.password);
     case 'gist-backup-raw-required':
       return application.gistBackupNeedsRawContent(message.gistId);
     case 'gist-backup-delete':

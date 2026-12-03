@@ -32,6 +32,10 @@
 
 例如 `{ text: 'offline database', fields: ['note', 'platformDescription'], tags: ['work'], starState: 'active', sort: 'starred-desc' }` 要求两个词分别命中所选字段，且具有完全匹配的 `work` 标签。未知字段、空字段集合、不支持的筛选/排序及不存在或跨平台不匹配的账号均以 `invalid` 拒绝，不能静默放宽查询。
 
+### Gist 自动同步
+
+先创建或选择加密的 Secret Gist 备份，再勾选要同步的范围并启用自动同步。新设备可以先预览备份以查看范围。输入同一份独立备份密码解锁后，各设备可合并不同字段的改动。同字段冲突可从管理页或工具栏的数量链接进入独立比较页，逐项确认。关闭浏览器或手动锁定后，重新输入密码可继续同步。
+
 ## 验证
 
 - `npm run check`：TypeScript、ESLint、Prettier 检查。

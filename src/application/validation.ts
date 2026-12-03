@@ -18,6 +18,8 @@ export class ApplicationError extends Error {
       | 'backup-decrypt'
       | 'backup-unencrypted'
       | 'gist-too-large'
+      | 'gist-sync-base'
+      | 'gist-sync-active'
       | 'not-found',
   ) {
     super(code);

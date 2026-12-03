@@ -35,7 +35,7 @@ const backupScopeSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
-const backupProjectSchema = z.strictObject({
+export const backupProjectSchema = z.strictObject({
   scope: backupScopeSchema,
   repository: z.strictObject({
     platform,

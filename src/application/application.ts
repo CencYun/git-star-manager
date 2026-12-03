@@ -33,6 +33,9 @@ import type {
   SyncScheduleInput,
 } from './types';
 import { decryptBackup, encryptBackup } from './gist-crypto';
+import { createGistSync, gistSyncStore, markGistSyncDirty } from './gist-sync';
+import { readSyncCloud, restoreSyncDocument } from './gist-sync-versions';
+import { result } from './idb-request';
 import type {
   ApplicationDependencies,
   PlatformIdentity,
@@ -134,16 +137,9 @@ async function loadSyncSchedule(tx: IDBTransaction): Promise<SyncSchedule> {
     : defaultSyncSchedule();
 }
 
-function result<T>(request: IDBRequest<T>): Promise<T> {
-  return new Promise((resolve, reject) => {
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(new ApplicationError('storage'));
-  });
-}
-
 function openDatabase(name: string): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name, 3);
+    const request = indexedDB.open(name, 4);
     request.onupgradeneeded = (event) => {
       const db = request.result;
       if (event.oldVersion === 0) {
@@ -154,6 +150,8 @@ function openDatabase(name: string): Promise<IDBDatabase> {
           if (!db.objectStoreNames.contains(store))
             db.createObjectStore(store, { keyPath: 'id' });
       }
+      if (event.oldVersion < 4)
+        db.createObjectStore(gistSyncStore, { keyPath: 'id' });
       const tx = request.transaction;
       if (!tx) throw new ApplicationError('storage');
       const repositories = tx.objectStore('repositories');
@@ -592,6 +590,67 @@ async function loadBackupSnapshot(tx: IDBTransaction) {
   };
 }
 
+function toBackupProject(
+  view: StarProject,
+  accounts: Map<string, PlatformAccount>,
+): BackupProject {
+  const { note, explanation, tags, updatedAt } = view.record;
+  const {
+    platform,
+    url,
+    owner,
+    name,
+    stableId,
+    platformDescription,
+    topics,
+    previousUrls,
+  } = view.repository;
+  return {
+    scope: portableBackupScope(view, accounts),
+    repository: {
+      platform,
+      url,
+      owner,
+      name,
+      stableId,
+      platformDescription,
+      topics,
+      updatedAt: view.repository.updatedAt,
+      ...(previousUrls && { previousUrls }),
+    },
+    starState: view.starState,
+    starredAt: view.starredAt,
+    availability: view.availability ?? 'unknown',
+    lastCheckedAt: view.lastCheckedAt ?? null,
+    record: { note, explanation, tags, updatedAt },
+  };
+}
+
+async function readBackupSelection(
+  tx: IDBTransaction,
+  scopes: BackupScopeSelection[],
+) {
+  const { projects, accountList } = await loadBackupSnapshot(tx);
+  const accounts = new Map(accountList.map((account) => [account.id, account]));
+  const selectedScopes = new Set(
+    scopes.map((scope) => backupScopeIdentity(scope.platform, scope, accounts)),
+  );
+  return {
+    selectedScopes,
+    allIds: new Set(projects.map((item) => item.id)),
+    projects: projects
+      .filter((view) =>
+        selectedScopes.has(
+          backupScopeIdentity(view.repository.platform, view.scope, accounts),
+        ),
+      )
+      .map((view) => ({
+        id: view.id,
+        project: toBackupProject(view, accounts),
+      })),
+  };
+}
+
 async function loadProject(
   tx: IDBTransaction,
   id: string,
@@ -666,12 +725,21 @@ export function createApplication(
     stores: string[],
     mode: IDBTransactionMode,
     work: (tx: IDBTransaction) => Promise<T>,
+    trackGist = true,
   ): Promise<T> {
     const db = await getDatabase();
     if (closed) throw new ApplicationError('storage');
+    const track =
+      trackGist &&
+      dependencies.gistBackup &&
+      mode === 'readwrite' &&
+      stores.includes('records');
     let tx: IDBTransaction;
     try {
-      tx = db.transaction(stores, mode);
+      tx = db.transaction(
+        track ? [...new Set([...stores, 'settings'])] : stores,
+        mode,
+      );
     } catch {
       throw new ApplicationError('storage');
     }
@@ -682,7 +750,10 @@ export function createApplication(
     });
     try {
       const value = await work(tx);
+      const dirty =
+        track && (await markGistSyncDirty(tx, clock.now().getTime()));
       await complete;
+      if (dirty) dependencies.onGistSyncProgress?.();
       return value;
     } catch (error) {
       try {
@@ -1719,7 +1790,7 @@ export function createApplication(
     validateIdentifier(accountId);
     stopSync(accountId);
     await transaction(
-      [...projectStores, 'accounts', 'syncs'],
+      [...projectStores, 'accounts', 'syncs', 'settings', gistSyncStore],
       'readwrite',
       async (tx) => {
         const account = await result<PlatformAccount | undefined>(
@@ -1729,15 +1800,18 @@ export function createApplication(
         const projects = await result<StoredProject[]>(
           tx.objectStore('projects').getAll(),
         );
-        for (const project of projects)
-          if (
-            project.scope.kind === 'platform-account' &&
-            project.scope.accountId === accountId
-          ) {
-            tx.objectStore('projects').delete(project.id);
-            tx.objectStore('repositories').delete(project.id);
-            tx.objectStore('records').delete(project.id);
-          }
+        const removed = new Set(
+          projects
+            .filter(
+              ({ scope }) =>
+                scope.kind === 'platform-account' &&
+                scope.accountId === accountId,
+            )
+            .map(({ id }) => id),
+        );
+        await gistSync.recordDeletions(tx, removed);
+        for (const id of removed)
+          for (const store of projectStores) tx.objectStore(store).delete(id);
         const syncs = tx.objectStore('syncs');
         const current =
           (await result<StoredSyncState | undefined>(syncs.get(accountId))) ??
@@ -1893,21 +1967,137 @@ export function createApplication(
     );
   }
 
+  const gistSync = createGistSync(
+    {
+      transaction: (mode, work) =>
+        transaction(
+          [...projectStores, 'accounts', 'settings', gistSyncStore],
+          mode,
+          work,
+          false,
+        ),
+      snapshot: readBackupSelection,
+      async apply(tx, previous, metadata, values) {
+        if (!values.present) {
+          if (previous)
+            for (const store of projectStores)
+              await result(tx.objectStore(store).delete(previous.id));
+          return null;
+        }
+        const { note, explanation, tags } = values;
+        if (previous) {
+          const record = await result<StoredRecord | undefined>(
+            tx.objectStore('records').get(previous.id),
+          );
+          if (!record) throw new ApplicationError('storage');
+          if (!sameRecordFields(record, values))
+            await result(
+              tx.objectStore('records').put({
+                ...record,
+                note,
+                explanation,
+                tags,
+                revision: record.revision + 1,
+                updatedAt: nowIso(),
+              } satisfies StoredRecord),
+            );
+          return previous.id;
+        }
+        const id = crypto.randomUUID();
+        const scope = importedProjectScope(metadata.scope);
+        await result(
+          tx.objectStore('projects').add({
+            id,
+            scope,
+            starState:
+              metadata.starState === 'not-starred'
+                ? 'not-starred'
+                : 'unconfirmed',
+            starredAt: metadata.starredAt,
+            availability: 'unknown',
+            lastCheckedAt: null,
+          } satisfies StoredProject),
+        );
+        await result(
+          tx.objectStore('repositories').add({
+            ...metadata.repository,
+            id,
+            scopeKey: scopeIdentity(scope),
+          } satisfies StoredRepository),
+        );
+        await result(
+          tx.objectStore('records').add({
+            id,
+            note,
+            explanation,
+            tags,
+            revision: 0,
+            updatedAt: nowIso(),
+          } satisfies StoredRecord),
+        );
+        return id;
+      },
+    },
+    requireGistBackup,
+    dependencies.gistSyncUnlock,
+    () => clock.now().getTime(),
+    () => dependencies.onGistSyncProgress?.(),
+  );
+
+  async function loadCloudBackup(
+    gistId: string,
+    password: string,
+    allowUnencrypted: boolean,
+  ) {
+    const files = await requireGistBackup().readSync(gistId);
+    if (files.versions.length || files.pinnedBaseline) {
+      const { seed, versions } = await readSyncCloud(gistId, files, password);
+      return restoreSyncDocument(
+        seed,
+        versions.flatMap((version) => version.entries),
+      );
+    }
+    let value: unknown;
+    try {
+      value = JSON.parse(files.base);
+    } catch {
+      throw new ApplicationError('invalid');
+    }
+    const document = await decryptBackup(
+      value,
+      password,
+      allowUnencrypted && !files.public,
+    );
+    return { document, syncConflictCount: 0 };
+  }
+
   const app: StarManagementApplication = {
+    getGistSyncStatus: gistSync.status,
+    configureGistSync: gistSync.configure,
+    unlockGistSync: gistSync.unlock,
+    lockGistSync: gistSync.lock,
+    runGistSync: gistSync.run,
+    getGistSyncConflicts: gistSync.conflicts,
+    resolveGistSyncConflict: gistSync.resolve,
     getGistBackupStatus() {
       return requireGistBackup().getStatus();
     },
-    authorizeGistBackup(token) {
-      return requireGistBackup().authorize(token);
+    async authorizeGistBackup(token) {
+      const status = await requireGistBackup().authorize(token);
+      await gistSync.disarmUnless(status.target?.id ?? null);
+      return status;
     },
-    disconnectGistBackup() {
+    async disconnectGistBackup() {
+      await gistSync.disarmUnless(null);
       return requireGistBackup().disconnect();
     },
     listGists() {
       return requireGistBackup().list();
     },
-    selectGist(id) {
-      return requireGistBackup().select(id);
+    async selectGist(id) {
+      const status = await requireGistBackup().select(id);
+      await gistSync.disarmUnless(status.target?.id ?? null);
+      return status;
     },
     async saveGistBackup(
       scopes,
@@ -1917,44 +2107,53 @@ export function createApplication(
       targetId,
     ) {
       if (!encrypted && password.length) throw new ApplicationError('invalid');
+      const setup = await gistSync.status();
+      if (!createSeparate && setup.enabled && setup.targetId === targetId)
+        throw new ApplicationError('gist-sync-active');
       const document = await app.exportBackup(scopes);
       const content = JSON.stringify(
         encrypted ? await encryptBackup(document, password) : document,
       );
-      return requireGistBackup().upload(
+      const status = await requireGistBackup().upload(
         content,
         scopes,
         encrypted,
         createSeparate,
         targetId,
       );
+      await gistSync.disarmUnless(status.target?.id ?? null);
+      return status;
     },
     async restoreGistBackup(gistId, password, allowUnencrypted, strategy) {
-      const gist = await requireGistBackup().read(gistId);
-      let value: unknown;
-      try {
-        value = JSON.parse(gist.content);
-      } catch {
-        throw new ApplicationError('invalid');
-      }
-      if (
-        value !== null &&
-        typeof value === 'object' &&
-        'format' in value &&
-        value.format === 'star-manager-backup' &&
-        gist.public
-      )
-        throw new ApplicationError('backup-unencrypted');
-      const document = await decryptBackup(value, password, allowUnencrypted);
-      return { document, preview: await app.previewBackup(document, strategy) };
+      const restored = await loadCloudBackup(
+        gistId,
+        password,
+        allowUnencrypted,
+      );
+      return {
+        ...restored,
+        preview: await app.previewBackup(restored.document, strategy),
+      };
     },
-    async downloadGistBackup(gistId) {
-      return (await requireGistBackup().read(gistId)).content;
+    async downloadGistBackup(gistId, password) {
+      const files = await requireGistBackup().readSync(gistId);
+      if (!files.versions.length && !files.pinnedBaseline) return files.base;
+      if (!password) throw new ApplicationError('backup-decrypt');
+      const { seed, versions } = await readSyncCloud(gistId, files, password);
+      const { document, syncConflictCount } = restoreSyncDocument(
+        seed,
+        versions.flatMap((version) => version.entries),
+      );
+      if (syncConflictCount) throw new ApplicationError('conflict');
+      return JSON.stringify(await encryptBackup(document, password));
     },
     gistBackupNeedsRawContent(gistId) {
       return requireGistBackup().needsRawContent(gistId);
     },
-    deleteGistBackup(gistId) {
+    async deleteGistBackup(gistId) {
+      const setup = await gistSync.status();
+      if (setup.enabled && setup.targetId === gistId)
+        await gistSync.disarmUnless(null);
       return requireGistBackup().delete(gistId);
     },
     async exportBackup(input) {
@@ -1964,78 +2163,8 @@ export function createApplication(
         [...projectStores, 'accounts'],
         'readonly',
         async (tx) => {
-          const [storedProjects, repositories, records, accountList] =
-            await Promise.all([
-              result<StoredProject[]>(tx.objectStore('projects').getAll()),
-              result<StoredRepository[]>(
-                tx.objectStore('repositories').getAll(),
-              ),
-              result<StoredRecord[]>(tx.objectStore('records').getAll()),
-              result<PlatformAccount[]>(tx.objectStore('accounts').getAll()),
-            ]);
-          const accounts = new Map(
-            accountList.map((account) => [account.id, account]),
-          );
-          const repositoryById = new Map(
-            repositories.map((item) => [item.id, item]),
-          );
-          const recordById = new Map(records.map((item) => [item.id, item]));
-          const selected = new Set(
-            scopes.map((scope) => {
-              if (scope.kind === 'platform-account') {
-                const account = accounts.get(scope.accountId);
-                if (!account || account.platform !== scope.platform)
-                  throw new ApplicationError('invalid');
-              }
-              return backupScopeIdentity(scope.platform, scope, accounts);
-            }),
-          );
-          const projects = storedProjects.flatMap((stored) => {
-            const repository = repositoryById.get(stored.id);
-            const record = recordById.get(stored.id);
-            if (!repository || !record) throw new ApplicationError('invalid');
-            const view = projectView(stored, repository, record);
-            if (
-              !selected.has(
-                backupScopeIdentity(
-                  view.repository.platform,
-                  view.scope,
-                  accounts,
-                ),
-              )
-            )
-              return [];
-            return [
-              {
-                scope: portableBackupScope(view, accounts),
-                repository: {
-                  platform: view.repository.platform,
-                  url: view.repository.url,
-                  owner: view.repository.owner,
-                  name: view.repository.name,
-                  stableId: view.repository.stableId,
-                  platformDescription: view.repository.platformDescription,
-                  topics: view.repository.topics
-                    ? [...view.repository.topics]
-                    : null,
-                  updatedAt: view.repository.updatedAt,
-                  ...(view.repository.previousUrls
-                    ? { previousUrls: [...view.repository.previousUrls] }
-                    : {}),
-                },
-                starState: view.starState,
-                starredAt: view.starredAt,
-                availability: view.availability ?? 'unknown',
-                lastCheckedAt: view.lastCheckedAt ?? null,
-                record: {
-                  note: view.record.note,
-                  explanation: view.record.explanation,
-                  tags: [...view.record.tags],
-                  updatedAt: view.record.updatedAt,
-                },
-              },
-            ];
-          });
+          const { projects: selection } = await readBackupSelection(tx, scopes);
+          const projects = selection.map(({ project }) => project);
           if (projects.length > MAX_BACKUP_PROJECTS)
             throw new ApplicationError('invalid');
           const document = {
@@ -2289,6 +2418,7 @@ export function createApplication(
     deleteAccountData,
     claimProject,
     async close() {
+      gistSync.abort();
       for (const controller of activeSyncs.values()) controller.abort();
       if (database) {
         try {

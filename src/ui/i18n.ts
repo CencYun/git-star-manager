@@ -182,7 +182,7 @@ export const en = {
   disconnect: 'Disconnect',
   deleteAccountData: 'Delete local account data',
   deleteAccountDataConfirm:
-    'Delete this account’s local Star projects and management records? Disconnecting alone keeps them. Other platform accounts are not affected.',
+    'Delete this account’s local Star projects and management records? Disconnecting alone keeps them. If Gist sync includes this account, the removal will sync to other devices.',
   accountSyncComplete: 'Complete',
   accountSyncIncomplete: 'Result may be incomplete',
   accountSyncError: 'Sync failed; last successful data is retained',
@@ -310,8 +310,47 @@ export const en = {
   backupInvalid:
     'This file is invalid, unsupported, or too large. Local records were not changed.',
   gistBackupTitle: 'Optional GitHub Gist backup',
+  gistSyncTitle: 'Automatic Gist sync',
+  gistSyncHelp:
+    'Choose the data to sync to an encrypted Secret Gist. On a new device, preview the backup to find its data range.',
+  gistSyncSessionHelp:
+    'The backup password stays in this browser session. Lock sync here or close the browser to clear it.',
+  gistSyncEnable: 'Enable automatic sync',
+  gistSyncDisable: 'Turn off automatic sync',
+  gistSyncUpdateRange: 'Apply range to automatic sync',
+  gistSyncRangeHelp:
+    'Range edits take effect after you apply them. Previously backed up versions stay in the Gist.',
+  gistSyncUnlock: 'Unlock automatic sync',
+  gistSyncLock: 'Lock automatic sync',
+  gistSyncRun: 'Sync now',
+  gistSyncDisabled: 'Automatic sync is off',
+  gistSyncLocked: 'Backup password locked',
+  gistSyncPending: 'Changes pending',
+  gistSyncRunning: 'Syncing…',
+  gistSyncSuccess: 'Sync up to date',
+  gistSyncFailed: 'Sync failed',
+  gistSyncBaseError:
+    'Automatic sync needs the original encrypted Secret Gist backup. Select an encrypted backup or create a separate one.',
+  gistSyncActiveError:
+    'This Gist contains a sync baseline. Create a separate Gist for a new manual backup.',
+  gistSyncConflicts: 'Sync conflicts',
+  gistSyncConflictsHelp:
+    'Compare the versions below and choose what each device should keep. Other fields can continue syncing.',
+  gistSyncNoConflicts: 'No unresolved sync conflicts.',
+  gistSyncRestoreConflicts:
+    'This backup has unresolved sync conflicts. Enable and unlock sync for this Gist to review the versions before restoring.',
+  gistSyncLocalVersion: 'This device',
+  gistSyncRemoteVersion: 'Cloud version',
+  gistSyncEmptyVersion: 'Cleared',
+  gistSyncConfirmChoice: 'Confirm selected version',
+  gistSyncResolved: 'Version confirmed. The choice is queued for sync.',
+  gistSyncResolutionConfirm:
+    'Keep this version and sync your choice to the other devices?',
+  gistSyncChoiceStale:
+    'The local record or its versions changed. Sync and review the updated versions before confirming.',
+  gistSyncBackToManager: 'Back to management',
   gistBackupHelp:
-    'Manual backup only. Use a dedicated GitHub token with the gist scope; this is separate from platform-account connections and does not require connecting Gitee. Forgotten passphrases cannot be recovered.',
+    'Use a dedicated GitHub token with the gist scope; this is separate from platform-account connections and does not require connecting Gitee. Forgotten passphrases cannot be recovered.',
   gistTokenPlaceholder: 'Personal access token with gist scope',
   gistAuthorize: 'Authorize Gist',
   gistAuthorizing: 'Authorizing Gist…',
@@ -543,7 +582,7 @@ const zh: Record<keyof typeof en, string> = {
   disconnect: '断开连接',
   deleteAccountData: '删除该账号本地数据',
   deleteAccountDataConfirm:
-    '确定删除该账号的本地 Star 项目和管理记录？仅断开连接会保留记录。其他平台账号不受影响。',
+    '确定删除该账号的本地 Star 项目和管理记录？仅断开连接会保留记录。如果 Gist 同步包含此账号，删除会同步到其他设备。',
   accountSyncComplete: '已完成',
   accountSyncIncomplete: '结果可能不完整',
   accountSyncError: '同步失败，已保留最后成功数据',
@@ -664,8 +703,45 @@ const zh: Record<keyof typeof en, string> = {
   backupImportDone: '导入完成',
   backupInvalid: '文件无效、版本不支持或文件过大，未修改本地记录。',
   gistBackupTitle: '可选的 GitHub Gist 云端备份',
+  gistSyncTitle: 'Gist 自动同步',
+  gistSyncHelp:
+    '选择要同步到加密 Secret Gist 的数据。在新设备上可以先预览备份，查看其中的范围。',
+  gistSyncSessionHelp:
+    '备份密码保存在当前浏览器会话中。锁定同步或关闭浏览器会清除密码。',
+  gistSyncEnable: '启用自动同步',
+  gistSyncDisable: '关闭自动同步',
+  gistSyncUpdateRange: '应用自动同步范围',
+  gistSyncRangeHelp: '范围更改在应用后生效。此前备份的版本仍保存在 Gist 中。',
+  gistSyncUnlock: '解锁自动同步',
+  gistSyncLock: '锁定自动同步',
+  gistSyncRun: '立即同步',
+  gistSyncDisabled: '自动同步已关闭',
+  gistSyncLocked: '备份密码已锁定',
+  gistSyncPending: '有变更待同步',
+  gistSyncRunning: '同步中…',
+  gistSyncSuccess: '同步已完成',
+  gistSyncFailed: '同步失败',
+  gistSyncBaseError:
+    '自动同步需要原有的加密 Secret Gist 备份。请选择加密备份或创建单独的备份。',
+  gistSyncActiveError:
+    '此 Gist 保存了同步基线。请创建单独的 Gist 进行新的手动备份。',
+  gistSyncConflicts: '同步冲突',
+  gistSyncConflictsHelp:
+    '比较下方版本，选择要在各设备保留的值。其他字段可以继续同步。',
+  gistSyncNoConflicts: '没有未解决的同步冲突。',
+  gistSyncRestoreConflicts:
+    '此备份有未解决的同步冲突。请启用并解锁此 Gist 的同步，比较各版本后再恢复。',
+  gistSyncLocalVersion: '此设备的值',
+  gistSyncRemoteVersion: '云端版本',
+  gistSyncEmptyVersion: '已清除',
+  gistSyncConfirmChoice: '确认所选版本',
+  gistSyncResolved: '版本已确认，等待同步。',
+  gistSyncResolutionConfirm: '保留此版本并将选择同步到其他设备？',
+  gistSyncChoiceStale:
+    '本地记录或版本已更改。请同步并查看更新的版本，再确认选择。',
+  gistSyncBackToManager: '返回管理页',
   gistBackupHelp:
-    '仅手动备份。使用单独的 GitHub gist scope Token；它与平台账号连接独立，也不要求连接 Gitee。忘记加密密码后无法恢复。',
+    '使用单独的 GitHub gist scope Token；它与平台账号连接独立，也不要求连接 Gitee。忘记加密密码后无法恢复。',
   gistTokenPlaceholder: '粘贴具有 gist scope 的个人访问 Token',
   gistAuthorize: '授权 Gist',
   gistAuthorizing: '正在授权 Gist…',
@@ -759,6 +835,10 @@ export function errorKey(error: unknown): TranslationKey {
       return 'gistBackupDecryptError';
     case 'backup-unencrypted':
       return 'gistBackupUnencryptedError';
+    case 'gist-sync-base':
+      return 'gistSyncBaseError';
+    case 'gist-sync-active':
+      return 'gistSyncActiveError';
     case 'gist-too-large':
       return 'gistTooLarge';
     case 'not-found':

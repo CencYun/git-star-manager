@@ -31,6 +31,7 @@ import { ProjectEditor, type EditorHandle } from './project-editor';
 import { useConfirmation } from './confirmation';
 import { useUI } from './provider';
 import { projectScopeLabel, recentStarredProjects } from './recent-projects';
+import { GistSyncSummary } from './gist-sync';
 import { GistBackupControls } from './gist-backup';
 import { BackupPreviewDetails } from './backup-preview';
 
@@ -1154,6 +1155,7 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
             {syncStatusText[snapshot.syncStatus]}
           </p>
         )}
+        {mode === 'popup' && <GistSyncSummary />}
         {mode === 'popup' && (
           <Button
             className="sm-current-repository"

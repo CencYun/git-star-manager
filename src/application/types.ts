@@ -102,6 +102,12 @@ export interface GistBackupStatus {
 export interface GistBackupRestore {
   document: BackupDocument;
   preview: BackupPreview;
+  syncConflictCount?: number;
+}
+
+export interface GistSyncFile {
+  name: string;
+  content: string;
 }
 
 export interface GistBackupOperations {
@@ -120,6 +126,50 @@ export interface GistBackupOperations {
   read(gistId: string): Promise<{ content: string; public: boolean }>;
   needsRawContent(gistId: string): Promise<boolean>;
   delete(id: string): Promise<GistBackupStatus>;
+  readSync(
+    gistId: string,
+    signal?: AbortSignal,
+  ): Promise<{
+    public: boolean;
+    base: string;
+    pinnedBaseline?: string;
+    versions: GistSyncFile[];
+  }>;
+  writeSync(
+    gistId: string,
+    file: GistSyncFile,
+    superseded: string[],
+    baseline: GistSyncFile | null,
+    signal: AbortSignal,
+  ): Promise<void>;
+}
+
+export type GistSyncField = keyof RecordFields;
+
+export interface GistSyncStatus {
+  targetId: string | null;
+  scopes: BackupScopeSelection[];
+  enabled: boolean;
+  state: 'disabled' | 'locked' | 'pending' | 'syncing' | 'success' | 'failed';
+  pending: boolean;
+  nextRunAt: number | null;
+  lastSuccessAt: string | null;
+  error: import('./validation').ApplicationError['code'] | null;
+  conflictCount: number;
+}
+
+export interface GistSyncChoice {
+  id: string;
+  version: string;
+}
+
+export interface GistSyncConflict {
+  id: string;
+  repositoryUrl: string;
+  scope: BackupProjectScope;
+  field: GistSyncField;
+  localVersion: string | null;
+  versions: { id: string; value: string | string[]; deleted: boolean }[];
 }
 
 export interface Repository {
@@ -277,6 +327,17 @@ export interface PageContext {
 
 export interface StarManagementApplication {
   getGistBackupStatus(): Promise<GistBackupStatus>;
+  getGistSyncStatus(): Promise<GistSyncStatus>;
+  configureGistSync(
+    gistId: string,
+    scopes: BackupScopeSelection[],
+    enabled: boolean,
+  ): Promise<void>;
+  unlockGistSync(gistId: string, password: string): Promise<void>;
+  lockGistSync(): Promise<void>;
+  runGistSync(force?: boolean): Promise<void>;
+  getGistSyncConflicts(): Promise<GistSyncConflict[]>;
+  resolveGistSyncConflict(choice: GistSyncChoice): Promise<void>;
   authorizeGistBackup(token: string): Promise<GistBackupStatus>;
   disconnectGistBackup(): Promise<GistBackupStatus>;
   listGists(): Promise<GistSummary[]>;
@@ -294,7 +355,7 @@ export interface StarManagementApplication {
     allowUnencrypted: boolean,
     strategy: BackupMergeStrategy,
   ): Promise<GistBackupRestore>;
-  downloadGistBackup(gistId: string): Promise<string>;
+  downloadGistBackup(gistId: string, password?: string): Promise<string>;
   gistBackupNeedsRawContent(gistId: string): Promise<boolean>;
   deleteGistBackup(gistId: string): Promise<GistBackupStatus>;
   exportBackup(scopes: BackupScopeSelection[]): Promise<BackupDocument>;

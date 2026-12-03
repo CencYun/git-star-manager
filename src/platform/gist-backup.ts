@@ -5,12 +5,17 @@ import {
   validateBackupScopes,
   validateUniqueBackupScopes,
 } from '../application/backup';
+import {
+  syncBaselineFilePattern,
+  syncFilePattern,
+} from '../application/gist-sync-versions';
 import { ApplicationError } from '../application/validation';
 import type {
   BackupScopeSelection,
   GistBackupIdentity,
   GistBackupStatus,
   GistSummary,
+  GistSyncFile,
 } from '../application/types';
 
 const API_ORIGIN = 'https://api.github.com';
@@ -39,6 +44,7 @@ const gistApiSchema = z.object({
     id: z.number().int().positive(),
     login: z.string().min(1).max(100),
   }),
+  truncated: z.boolean().optional(),
   files: z
     .record(
       z.string(),
@@ -85,6 +91,8 @@ function preserveApplicationError(error: unknown): never {
 function checkResponse(response: Response): void {
   if (response.ok) return;
   if (response.status === 401) throw new ApplicationError('unauthorized');
+  if (response.status === 429 || response.headers.has('retry-after'))
+    throw new ApplicationError('rate-limited');
   if (response.status === 403) {
     throw new ApplicationError(
       response.headers.get('x-ratelimit-remaining') === '0'
@@ -221,11 +229,70 @@ export function createGistBackupService(
     token: string,
     identity: GistBackupIdentity,
     id: string,
+    signal?: AbortSignal,
   ) {
     if (!isGistId(id)) throw new ApplicationError('invalid');
-    const gist = parseGist(await json(await request(token, `/gists/${id}`)));
+    const gist = parseGist(
+      await json(await request(token, `/gists/${id}`, { signal })),
+    );
+    if (gist.id !== id) throw new ApplicationError('invalid-response');
     requireOwner(gist, identity);
     return gist;
+  }
+
+  function backupFiles(gist: ReturnType<typeof parseGist>) {
+    if (gist.truncated) throw new ApplicationError('gist-too-large');
+    const files = Object.entries(gist.files ?? {});
+    const pins = files.filter(([name]) => syncBaselineFilePattern.test(name));
+    if (pins.length > 1) throw new ApplicationError('gist-sync-base');
+    const [name, pin] = pins[0] ?? [];
+    const pinnedBaseline = name && syncBaselineFilePattern.exec(name)?.[1];
+    return {
+      base: pin ?? gist.files?.[BACKUP_FILENAME],
+      pinnedBaseline,
+      versions: files
+        .filter(([name]) => syncFilePattern.test(name))
+        .sort(([a], [b]) => a.localeCompare(b)),
+    };
+  }
+
+  async function readFile(
+    file: NonNullable<ReturnType<typeof backupFiles>['base']>,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    let content = file.content;
+    if (file.truncated) {
+      if (!file.raw_url) throw new ApplicationError('invalid-response');
+      let url: URL;
+      try {
+        url = new URL(file.raw_url);
+      } catch {
+        throw new ApplicationError('invalid-response');
+      }
+      if (url.origin !== GIST_ORIGIN || url.username || url.password)
+        throw new ApplicationError('invalid-response');
+      let response: Response;
+      try {
+        response = await fetcher(url, {
+          headers: { Accept: 'text/plain' },
+          signal,
+          redirect: 'error',
+        });
+      } catch (error) {
+        preserveApplicationError(error);
+      }
+      checkResponse(response);
+      try {
+        content = await response.text();
+      } catch {
+        throw new ApplicationError('invalid-response');
+      }
+    }
+    if (typeof content !== 'string')
+      throw new ApplicationError('invalid-response');
+    if (new TextEncoder().encode(content).byteLength > MAX_GIST_BACKUP_BYTES)
+      throw new ApplicationError('gist-too-large');
+    return content;
   }
 
   return {
@@ -351,6 +418,11 @@ export function createGistBackupService(
       const create = gistId === null;
       const target =
         gistId === null ? null : await fetchGist(token, identity, gistId);
+      if (target) {
+        const { pinnedBaseline, versions } = backupFiles(target);
+        if (pinnedBaseline || versions.length)
+          throw new ApplicationError('gist-sync-active');
+      }
       if (!encrypted && target?.public) throw new ApplicationError('invalid');
       const body = JSON.stringify({
         ...(create
@@ -382,45 +454,85 @@ export function createGistBackupService(
       const gist = await fetchGist(token, identity, gistId);
       const file = gist.files?.[BACKUP_FILENAME];
       if (!file) throw new ApplicationError('not-found');
-      let content = file.content;
-      if (file.truncated) {
-        if (!file.raw_url) throw new ApplicationError('invalid-response');
-        let url: URL;
-        try {
-          url = new URL(file.raw_url);
-        } catch {
-          throw new ApplicationError('invalid-response');
-        }
-        if (url.origin !== GIST_ORIGIN)
-          throw new ApplicationError('invalid-response');
-        let response: Response;
-        try {
-          response = await fetcher(url, {
-            headers: { Accept: 'text/plain' },
-          });
-        } catch (error) {
-          preserveApplicationError(error);
-        }
-        checkResponse(response);
-        try {
-          content = await response.text();
-        } catch {
-          throw new ApplicationError('invalid-response');
-        }
-      }
-      if (typeof content !== 'string')
-        throw new ApplicationError('invalid-response');
-      if (new TextEncoder().encode(content).byteLength > MAX_GIST_BACKUP_BYTES)
+      return { content: await readFile(file), public: gist.public };
+    },
+    async readSync(gistId: string, signal?: AbortSignal) {
+      const { token, identity } = requireAuthorization(await state());
+      const gist = await fetchGist(token, identity, gistId, signal);
+      const { base, pinnedBaseline, versions } = backupFiles(gist);
+      if (!base) throw new ApplicationError('not-found');
+      return {
+        public: gist.public,
+        ...(pinnedBaseline && { pinnedBaseline }),
+        base: await readFile(base, signal),
+        versions: await Promise.all(
+          versions.map(async ([name, file]) => ({
+            name,
+            content: await readFile(file, signal),
+          })),
+        ),
+      };
+    },
+    async writeSync(
+      gistId: string,
+      file: GistSyncFile,
+      superseded: string[],
+      baseline: GistSyncFile | null,
+      signal: AbortSignal,
+    ) {
+      const device = syncFilePattern.exec(file.name)?.[1];
+      if (
+        !device ||
+        !isGistId(gistId) ||
+        (baseline && !syncBaselineFilePattern.test(baseline.name)) ||
+        superseded.some(
+          (name) =>
+            name === file.name || syncFilePattern.exec(name)?.[1] !== device,
+        )
+      )
+        throw new ApplicationError('invalid');
+      if (
+        new TextEncoder().encode(file.content).byteLength >
+        MAX_GIST_BACKUP_BYTES
+      )
         throw new ApplicationError('gist-too-large');
-      return { content, public: gist.public };
+      const current = await state();
+      const { token, identity } = requireAuthorization(current);
+      if (current.target?.id !== gistId || current.target.public)
+        throw new ApplicationError('conflict');
+      signal.throwIfAborted();
+      // PATCH changes only named files. Delete only this device's observed files
+      // whose contents are carried forward in the new, uniquely named checkpoint.
+      const response = await request(token, `/gists/${gistId}`, {
+        method: 'PATCH',
+        signal,
+        body: JSON.stringify({
+          files: {
+            ...Object.fromEntries(superseded.map((name) => [name, null])),
+            ...(baseline && { [baseline.name]: { content: baseline.content } }),
+            [file.name]: { content: file.content },
+          },
+        }),
+      });
+      const gist = parseGist(await json(response));
+      requireOwner(gist, identity);
+      if (
+        gist.id !== gistId ||
+        gist.public ||
+        !gist.files?.[file.name] ||
+        (baseline && !gist.files?.[baseline.name])
+      )
+        throw new ApplicationError('invalid-response');
     },
     async needsRawContent(gistId: string): Promise<boolean> {
       const current = await state();
       const { token, identity } = requireAuthorization(current);
       const gist = await fetchGist(token, identity, gistId);
-      const file = gist.files?.[BACKUP_FILENAME];
-      if (!file) throw new ApplicationError('not-found');
-      return Boolean(file.truncated);
+      const { base, versions } = backupFiles(gist);
+      if (!base) throw new ApplicationError('not-found');
+      return Boolean(
+        base.truncated || versions.some(([, file]) => file.truncated),
+      );
     },
     async delete(id: string): Promise<GistBackupStatus> {
       const current = await state();

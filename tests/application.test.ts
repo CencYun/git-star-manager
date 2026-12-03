@@ -1092,7 +1092,7 @@ describe('Star Management Application', () => {
       reopened.projects.find((project) => project.id === ids[0])?.record,
     ).toEqual(renamed.record);
     expect(reopened.preferences).toEqual(migrated.preferences);
-    const db = await databaseResult(indexedDB.open(name, 3));
+    const db = await databaseResult(indexedDB.open(name));
     try {
       const setting = await databaseResult(
         db

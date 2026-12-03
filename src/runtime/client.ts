@@ -83,6 +83,40 @@ export const applicationClient: ApplicationClient = {
     await refresh();
     return result;
   },
+  async getGistSyncStatus() {
+    if (!extension) throw new Error('extension-only');
+    return request({ type: 'gist-sync-status' });
+  },
+  async getGistSyncSummary() {
+    return extension
+      ? request({ type: 'gist-sync-summary' })
+      : { conflictCount: 0 };
+  },
+  async configureGistSync(gistId, scopes, enabled) {
+    if (!extension) throw new Error('extension-only');
+    if (enabled) await requireGistPermission();
+    await request({ type: 'gist-sync-configure', gistId, scopes, enabled });
+  },
+  async unlockGistSync(gistId, password) {
+    if (!extension) throw new Error('extension-only');
+    await request({ type: 'gist-sync-unlock', gistId, password });
+  },
+  async lockGistSync() {
+    if (!extension) throw new Error('extension-only');
+    await request({ type: 'gist-sync-lock' });
+  },
+  async runGistSync() {
+    await requireGistPermission();
+    await request({ type: 'gist-sync-run' });
+  },
+  async getGistSyncConflicts() {
+    if (!extension) throw new Error('extension-only');
+    return request({ type: 'gist-sync-conflicts' });
+  },
+  async resolveGistSyncConflict(choice) {
+    if (!extension) throw new Error('extension-only');
+    await request({ type: 'gist-sync-resolve', choice });
+  },
   async getGistBackupStatus() {
     if (!extension) throw new Error('extension-only');
     return request({ type: 'gist-backup-status' });
@@ -153,9 +187,13 @@ export const applicationClient: ApplicationClient = {
     )
       throw new Error('permission');
   },
-  async downloadGistBackup(gistId: string) {
+  async downloadGistBackup(gistId: string, password?: string) {
     await requireGistPermission();
-    return request({ type: 'gist-backup-content', gistId });
+    return request({
+      type: 'gist-backup-content',
+      gistId,
+      ...(password && { password }),
+    });
   },
   async deleteGistBackup(gistId: string) {
     await requireGistPermission();
