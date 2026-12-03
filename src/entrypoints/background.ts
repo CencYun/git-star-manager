@@ -3,6 +3,10 @@ import {
   MAX_BACKUP_SCOPES,
   backupScopeSelectionSchema,
 } from '../application/backup';
+import {
+  createGistBackupService,
+  type GistBackupStorage,
+} from '../platform/gist-backup';
 import { z } from 'zod';
 import { createApplication } from '../application/application';
 import { localSearchQuerySchema } from '../application/local-search';
@@ -49,6 +53,28 @@ const credentials: CredentialStore = {
     await chrome.storage.local.remove('platform-token:' + accountId);
   },
 };
+const gistStorageKey = 'gist-backup';
+const gistStorage: GistBackupStorage = {
+  async get() {
+    await credentialsReady;
+    return (await chrome.storage.local.get(gistStorageKey))[gistStorageKey];
+  },
+  async set(value) {
+    await credentialsReady;
+    await chrome.storage.local.set({ [gistStorageKey]: value });
+  },
+};
+const gistBackups = createGistBackupService(async (input, init) => {
+  const url = new URL(input instanceof Request ? input.url : String(input));
+  if (
+    url.origin !== 'https://api.github.com' &&
+    url.origin !== 'https://gist.githubusercontent.com'
+  )
+    throw new ApplicationError('forbidden');
+  if (!(await chrome.permissions.contains({ origins: [url.origin + '/*'] })))
+    throw new ApplicationError('permission');
+  return fetch(url, init);
+}, gistStorage);
 const application = createApplication('star-manager', {
   adapters: createPlatformAdapters(async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
@@ -58,11 +84,13 @@ const application = createApplication('star-manager', {
   }),
   credentials,
   onSyncProgress: notifyChanges,
+  gistBackup: gistBackups,
 });
 const revision = z.number().int().nonnegative();
 const projectId = z.string().uuid();
 const accountId = z.string().uuid();
 const platform = z.enum(['github', 'gitee']);
+const gistId = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const messageSchema = z.discriminatedUnion('type', [
   z.strictObject({
     channel: z.literal(CHANNEL),
@@ -80,6 +108,60 @@ const messageSchema = z.discriminatedUnion('type', [
     type: z.literal('backup-import'),
     document: z.unknown(),
     strategy: backupMergeStrategySchema,
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-backup-status'),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-backup-authorize'),
+    token: z.string().min(1).max(4096),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-backup-disconnect'),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-backup-list'),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-backup-select'),
+    gistId: gistId.nullable(),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-backup-save'),
+    scopes: z.array(backupScopeSelectionSchema).max(MAX_BACKUP_SCOPES),
+    password: z.string().max(1024),
+    encrypted: z.boolean(),
+    createSeparate: z.boolean(),
+    targetGistId: gistId.nullable(),
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-backup-restore'),
+    gistId,
+    password: z.string().max(1024),
+    allowUnencrypted: z.boolean(),
+    strategy: backupMergeStrategySchema,
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-backup-content'),
+    gistId,
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-backup-raw-required'),
+    gistId,
+  }),
+  z.strictObject({
+    channel: z.literal(CHANNEL),
+    type: z.literal('gist-backup-delete'),
+    gistId,
   }),
   z.strictObject({ channel: z.literal(CHANNEL), type: z.literal('snapshot') }),
   z.strictObject({
@@ -388,6 +470,11 @@ async function handle(
       ))
   )
     throw new ApplicationError('forbidden');
+  if (
+    message.type.startsWith('gist-backup-') &&
+    (!sender.url || new URL(sender.url).pathname !== '/manager.html')
+  )
+    throw new ApplicationError('forbidden');
   switch (message.type) {
     case 'backup-export':
       return application.exportBackup(message.scopes);
@@ -401,6 +488,37 @@ async function handle(
       notifyChanges();
       return result;
     }
+    case 'gist-backup-status':
+      return application.getGistBackupStatus();
+    case 'gist-backup-authorize':
+      return application.authorizeGistBackup(message.token);
+    case 'gist-backup-disconnect':
+      return application.disconnectGistBackup();
+    case 'gist-backup-list':
+      return application.listGists();
+    case 'gist-backup-select':
+      return application.selectGist(message.gistId);
+    case 'gist-backup-save':
+      return application.saveGistBackup(
+        message.scopes,
+        message.password,
+        message.encrypted,
+        message.createSeparate,
+        message.targetGistId,
+      );
+    case 'gist-backup-restore':
+      return application.restoreGistBackup(
+        message.gistId,
+        message.password,
+        message.allowUnencrypted,
+        message.strategy,
+      );
+    case 'gist-backup-content':
+      return application.downloadGistBackup(message.gistId);
+    case 'gist-backup-raw-required':
+      return application.gistBackupNeedsRawContent(message.gistId);
+    case 'gist-backup-delete':
+      return application.deleteGistBackup(message.gistId);
     case 'snapshot':
       return application.snapshot();
     case 'search':

@@ -14,7 +14,11 @@ export class ApplicationError extends Error {
       | 'permission'
       | 'invalid-response'
       | 'unsupported'
-      | 'unconfirmed',
+      | 'unconfirmed'
+      | 'backup-decrypt'
+      | 'backup-unencrypted'
+      | 'gist-too-large'
+      | 'not-found',
   ) {
     super(code);
     this.name = 'ApplicationError';

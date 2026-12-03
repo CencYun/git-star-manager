@@ -4,6 +4,9 @@ import type {
   BackupMergeStrategy,
   BackupPreview,
   BackupScopeSelection,
+  GistBackupRestore,
+  GistBackupStatus,
+  GistSummary,
 } from '../application/types';
 import type {
   AppSnapshot,
@@ -27,6 +30,29 @@ export type AppRequest =
   | { type: 'backup-export'; scopes: BackupScopeSelection[] }
   | { type: 'backup-preview'; document: unknown; strategy: BackupMergeStrategy }
   | { type: 'backup-import'; document: unknown; strategy: BackupMergeStrategy }
+  | { type: 'gist-backup-status' }
+  | { type: 'gist-backup-authorize'; token: string }
+  | { type: 'gist-backup-disconnect' }
+  | { type: 'gist-backup-list' }
+  | { type: 'gist-backup-select'; gistId: string | null }
+  | {
+      type: 'gist-backup-save';
+      scopes: BackupScopeSelection[];
+      password: string;
+      encrypted: boolean;
+      createSeparate: boolean;
+      targetGistId: string | null;
+    }
+  | {
+      type: 'gist-backup-restore';
+      gistId: string;
+      password: string;
+      allowUnencrypted: boolean;
+      strategy: BackupMergeStrategy;
+    }
+  | { type: 'gist-backup-content'; gistId: string }
+  | { type: 'gist-backup-raw-required'; gistId: string }
+  | { type: 'gist-backup-delete'; gistId: string }
   | { type: 'search'; query: LocalSearchQuery }
   | { type: 'observe'; observation: PageObservation }
   | { type: 'page-preferences' }
@@ -69,13 +95,27 @@ export type RpcResult<T> =
         | 'permission'
         | 'invalid-response'
         | 'unsupported'
-        | 'unconfirmed';
+        | 'unconfirmed'
+        | 'backup-decrypt'
+        | 'backup-unencrypted'
+        | 'gist-too-large'
+        | 'not-found';
     };
 
 export interface ResponseValues {
   'backup-export': BackupDocument;
   'backup-preview': BackupPreview;
   'backup-import': BackupImportResult;
+  'gist-backup-status': GistBackupStatus;
+  'gist-backup-authorize': GistBackupStatus;
+  'gist-backup-disconnect': GistBackupStatus;
+  'gist-backup-list': GistSummary[];
+  'gist-backup-select': GistBackupStatus;
+  'gist-backup-save': GistBackupStatus;
+  'gist-backup-restore': GistBackupRestore;
+  'gist-backup-content': string;
+  'gist-backup-raw-required': boolean;
+  'gist-backup-delete': GistBackupStatus;
   snapshot: AppSnapshot;
   search: LocalSearchResult;
   observe: { projectId: string | null };

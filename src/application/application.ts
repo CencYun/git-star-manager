@@ -32,6 +32,7 @@ import type {
   SyncSchedule,
   SyncScheduleInput,
 } from './types';
+import { decryptBackup, encryptBackup } from './gist-crypto';
 import type {
   ApplicationDependencies,
   PlatformIdentity,
@@ -625,6 +626,10 @@ export function createApplication(
   let closed = false;
   const instanceId = crypto.randomUUID();
   const clock = dependencies.clock ?? { now: () => new Date() };
+  function requireGistBackup() {
+    if (!dependencies.gistBackup) throw new ApplicationError('unsupported');
+    return dependencies.gistBackup;
+  }
   const nowIso = () => clock.now().toISOString();
   const afterMinutes = (value: string, minutes: number) =>
     new Date(Date.parse(value) + minutes * 60 * 1000).toISOString();
@@ -1888,7 +1893,70 @@ export function createApplication(
     );
   }
 
-  return {
+  const app: StarManagementApplication = {
+    getGistBackupStatus() {
+      return requireGistBackup().getStatus();
+    },
+    authorizeGistBackup(token) {
+      return requireGistBackup().authorize(token);
+    },
+    disconnectGistBackup() {
+      return requireGistBackup().disconnect();
+    },
+    listGists() {
+      return requireGistBackup().list();
+    },
+    selectGist(id) {
+      return requireGistBackup().select(id);
+    },
+    async saveGistBackup(
+      scopes,
+      password,
+      encrypted,
+      createSeparate,
+      targetId,
+    ) {
+      if (!encrypted && password.length) throw new ApplicationError('invalid');
+      const document = await app.exportBackup(scopes);
+      const content = JSON.stringify(
+        encrypted ? await encryptBackup(document, password) : document,
+      );
+      return requireGistBackup().upload(
+        content,
+        scopes,
+        encrypted,
+        createSeparate,
+        targetId,
+      );
+    },
+    async restoreGistBackup(gistId, password, allowUnencrypted, strategy) {
+      const gist = await requireGistBackup().read(gistId);
+      let value: unknown;
+      try {
+        value = JSON.parse(gist.content);
+      } catch {
+        throw new ApplicationError('invalid');
+      }
+      if (
+        value !== null &&
+        typeof value === 'object' &&
+        'format' in value &&
+        value.format === 'star-manager-backup' &&
+        gist.public
+      )
+        throw new ApplicationError('backup-unencrypted');
+      const document = await decryptBackup(value, password, allowUnencrypted);
+      return { document, preview: await app.previewBackup(document, strategy) };
+    },
+    async downloadGistBackup(gistId) {
+      return (await requireGistBackup().read(gistId)).content;
+    },
+    gistBackupNeedsRawContent(gistId) {
+      return requireGistBackup().needsRawContent(gistId);
+    },
+    deleteGistBackup(gistId) {
+      return requireGistBackup().delete(gistId);
+    },
     async exportBackup(input) {
       const scopes = validateBackupScopes(input);
       validateUniqueBackupScopes(scopes);
@@ -2248,4 +2316,5 @@ export function createApplication(
       database = undefined;
     },
   };
+  return app;
 }

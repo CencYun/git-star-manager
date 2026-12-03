@@ -31,6 +31,8 @@ import { ProjectEditor, type EditorHandle } from './project-editor';
 import { useConfirmation } from './confirmation';
 import { useUI } from './provider';
 import { projectScopeLabel, recentStarredProjects } from './recent-projects';
+import { GistBackupControls } from './gist-backup';
+import { BackupPreviewDetails } from './backup-preview';
 
 function AddProject({ onAdd }: { onAdd: (id: string) => void }) {
   const { t } = useUI();
@@ -671,38 +673,7 @@ function BackupControls({ snapshot }: { snapshot: AppSnapshot }) {
           </label>
           {preview && (
             <div className="sm-backup-preview" aria-label={t.backupPreview}>
-              <p>
-                {t.backupVersion}: {preview.version} · {t.backupAdded}:{' '}
-                {preview.counts.added} · {t.backupMatched}:{' '}
-                {preview.counts.matched} · {t.backupAmbiguous}:{' '}
-                {preview.counts.ambiguous}
-              </p>
-              <ul>
-                {preview.items.map((item) => (
-                  <li key={item.index}>
-                    <strong>
-                      {item.repository.owner}/{item.repository.name}
-                    </strong>{' '}
-                    ·{' '}
-                    {item.status === 'new'
-                      ? t.backupNew
-                      : item.status === 'matched'
-                        ? t.backupMatched
-                        : t.backupAmbiguous}
-                    {item.reason === 'tags-limit' && (
-                      <p className="sm-help">{t.backupTagLimit}</p>
-                    )}
-                    {item.differences.map((difference) => (
-                      <p className="sm-help" key={difference.field}>
-                        {t[difference.field]} · {t.backupLocal}:{' '}
-                        {JSON.stringify(difference.local)} · {t.backupImported}:{' '}
-                        {JSON.stringify(difference.imported)} · {t.backupResult}
-                        : {JSON.stringify(difference.result)}
-                      </p>
-                    ))}
-                  </li>
-                ))}
-              </ul>
+              <BackupPreviewDetails preview={preview} t={t} />
               <Button
                 variant="primary"
                 disabled={busy}
@@ -720,6 +691,7 @@ function BackupControls({ snapshot }: { snapshot: AppSnapshot }) {
           {status}
         </p>
       )}
+      <GistBackupControls scopes={scopes} />
       {confirmation}
     </section>
   );

@@ -43,4 +43,6 @@ GitHub host、当前活动标签页临时访问和用于未知身份会话隔离
 
 GitHub Star API 请求仅由用户在扩展页主动提交 Token 并授予可选 API host 权限后触发；连接后可手动同步、打开管理页检查更新，或显式开启默认建议 30 分钟的定时同步。工具栏快照只读本地数据，不等待平台请求。每次自动请求仍检查 API host 权限；撤权、断开或平台故障不删除个人记录。GitHub 使用只读请求，Gitee 仅确认身份并如实标记其已退役的 Star 列表能力不可用。固定官方 HTTPS API 目标，不把凭据发送给内容脚本、AI、导出文件或日志，不请求平台写权限。无遥测、远程代码或自建后端。新增权限、网络目标、数据发送或高风险删除必须在对应票明确目的并更新本文件和验收说明。
 
+GitHub Gist backup is optional and manual, separate from platform-account connections, and available only in the manager page. A dedicated GitHub token with the `gist` scope is stored in trusted extension storage; API requests use `api.github.com`, and truncated-file reads use `gist.githubusercontent.com` without forwarding the token. No automatic Gist sync runs. The default Gist payload is encrypted with Web Crypto before upload; Gitee scopes are excluded unless explicitly selected. Secret Gists are not access-controlled: an unencrypted advanced backup is permitted only for a Secret Gist after the URL-access disclosure.
+
 `alarms` 权限仅用于已启用的持久同步计划或进行中同步检查点的租约恢复；默认不创建周期性轮询。后台启动根据 IndexedDB 重建单次 alarm，分页事务保存进度并以持久租约避免账号重复同步。缺失仓库核查也逐项保存进度及已得结论，重试不重复检查已完成的前缀。完整列表缺失只触发只读仓库访问及 Star 状态检查：仓库访问确认且稳定 ID 相同后，明确未 Star 才能更新取消状态；仓库 404 显示不可访问、原因不确定，不推断删除或无权访问。中断、权限与分页故障不能当作取消 Star；未确认归属通过用户查看双方信息并确认匹配，禁止同名自动合并。

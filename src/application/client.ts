@@ -15,6 +15,9 @@ import type {
   BackupMergeStrategy,
   BackupPreview,
   BackupScopeSelection,
+  GistBackupRestore,
+  GistBackupStatus,
+  GistSummary,
 } from './types';
 
 /** Shared observable application interface used by every React surface. */
@@ -28,6 +31,31 @@ export interface ApplicationClient {
     input: unknown,
     strategy: BackupMergeStrategy,
   ): Promise<BackupImportResult>;
+  getGistBackupStatus(): Promise<GistBackupStatus>;
+  authorizeGistBackup(token: string): Promise<GistBackupStatus>;
+  disconnectGistBackup(): Promise<GistBackupStatus>;
+  listGists(): Promise<GistSummary[]>;
+  selectGist(id: string | null): Promise<GistBackupStatus>;
+  saveGistBackup(
+    scopes: BackupScopeSelection[],
+    password: string,
+    encrypted: boolean,
+    createSeparate: boolean,
+    targetId: string | null,
+  ): Promise<GistBackupStatus>;
+  restoreGistBackup(
+    gistId: string,
+    password: string,
+    allowUnencrypted: boolean,
+    strategy: BackupMergeStrategy,
+  ): Promise<GistBackupRestore>;
+  getGistBackupReadAccess(gistId: string): Promise<{
+    rawRequired: boolean;
+    rawAllowed: boolean;
+  }>;
+  requestGistRawPermission(): Promise<void>;
+  downloadGistBackup(gistId: string): Promise<string>;
+  deleteGistBackup(gistId: string): Promise<GistBackupStatus>;
   getSnapshot(): AppSnapshot | null;
   subscribe(listener: () => void): () => void;
   refresh(): Promise<void>;

@@ -21,6 +21,16 @@ const apiOrigins: Record<Platform, string> = {
 };
 
 const extension = typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id);
+const gistApiOrigin = 'https://api.github.com/*';
+const gistRawOrigin = 'https://gist.githubusercontent.com/*';
+
+async function requireGistPermission() {
+  if (
+    !extension ||
+    !(await chrome.permissions.request({ origins: [gistApiOrigin] }))
+  )
+    throw new Error('permission');
+}
 let localApplication: Promise<StarManagementApplication> | undefined;
 function local() {
   if (!import.meta.env.DEV) return Promise.reject(new Error('extension-only'));
@@ -72,6 +82,84 @@ export const applicationClient: ApplicationClient = {
       : await (await local()).importBackup(input, strategy);
     await refresh();
     return result;
+  },
+  async getGistBackupStatus() {
+    if (!extension) throw new Error('extension-only');
+    return request({ type: 'gist-backup-status' });
+  },
+  async authorizeGistBackup(token: string) {
+    await requireGistPermission();
+    return request({ type: 'gist-backup-authorize', token });
+  },
+  async disconnectGistBackup() {
+    if (!extension) throw new Error('extension-only');
+    return request({ type: 'gist-backup-disconnect' });
+  },
+  async listGists() {
+    await requireGistPermission();
+    return request({ type: 'gist-backup-list' });
+  },
+  async selectGist(gistId: string | null) {
+    if (gistId !== null) await requireGistPermission();
+    return request({ type: 'gist-backup-select', gistId });
+  },
+  async saveGistBackup(
+    scopes: BackupScopeSelection[],
+    password: string,
+    encrypted: boolean,
+    createSeparate: boolean,
+    targetId: string | null,
+  ) {
+    await requireGistPermission();
+    return request({
+      type: 'gist-backup-save',
+      scopes,
+      password,
+      encrypted,
+      createSeparate,
+      targetGistId: targetId,
+    });
+  },
+  async restoreGistBackup(
+    gistId: string,
+    password: string,
+    allowUnencrypted: boolean,
+    strategy: BackupMergeStrategy,
+  ) {
+    await requireGistPermission();
+    return request({
+      type: 'gist-backup-restore',
+      gistId,
+      password,
+      allowUnencrypted,
+      strategy,
+    });
+  },
+  async getGistBackupReadAccess(gistId: string) {
+    await requireGistPermission();
+    const rawRequired = await request({
+      type: 'gist-backup-raw-required',
+      gistId,
+    });
+    const rawAllowed = await chrome.permissions.contains({
+      origins: [gistRawOrigin],
+    });
+    return { rawRequired, rawAllowed };
+  },
+  async requestGistRawPermission() {
+    if (
+      !extension ||
+      !(await chrome.permissions.request({ origins: [gistRawOrigin] }))
+    )
+      throw new Error('permission');
+  },
+  async downloadGistBackup(gistId: string) {
+    await requireGistPermission();
+    return request({ type: 'gist-backup-content', gistId });
+  },
+  async deleteGistBackup(gistId: string) {
+    await requireGistPermission();
+    return request({ type: 'gist-backup-delete', gistId });
   },
   async search(query) {
     return extension

@@ -77,6 +77,51 @@ export interface BackupImportResult {
   ambiguous: number;
 }
 
+export interface GistBackupIdentity {
+  id: number;
+  login: string;
+}
+
+export interface GistSummary {
+  id: string;
+  url: string;
+  owner: string;
+  description: string | null;
+  public: boolean;
+  updatedAt: string;
+}
+
+export interface GistBackupStatus {
+  identity: GistBackupIdentity | null;
+  target: GistSummary | null;
+  scopes: BackupScopeSelection[];
+  encrypted: boolean;
+  lastSuccessAt: string | null;
+}
+
+export interface GistBackupRestore {
+  document: BackupDocument;
+  preview: BackupPreview;
+}
+
+export interface GistBackupOperations {
+  getStatus(): Promise<GistBackupStatus>;
+  authorize(token: string): Promise<GistBackupStatus>;
+  disconnect(): Promise<GistBackupStatus>;
+  list(): Promise<GistSummary[]>;
+  select(id: string | null): Promise<GistBackupStatus>;
+  upload(
+    content: string,
+    scopes: BackupScopeSelection[],
+    encrypted: boolean,
+    createSeparate: boolean,
+    targetId: string | null,
+  ): Promise<GistBackupStatus>;
+  read(gistId: string): Promise<{ content: string; public: boolean }>;
+  needsRawContent(gistId: string): Promise<boolean>;
+  delete(id: string): Promise<GistBackupStatus>;
+}
+
 export interface Repository {
   platform: Platform;
   url: string;
@@ -231,6 +276,27 @@ export interface PageContext {
 }
 
 export interface StarManagementApplication {
+  getGistBackupStatus(): Promise<GistBackupStatus>;
+  authorizeGistBackup(token: string): Promise<GistBackupStatus>;
+  disconnectGistBackup(): Promise<GistBackupStatus>;
+  listGists(): Promise<GistSummary[]>;
+  selectGist(id: string | null): Promise<GistBackupStatus>;
+  saveGistBackup(
+    scopes: BackupScopeSelection[],
+    password: string,
+    encrypted: boolean,
+    createSeparate: boolean,
+    targetId: string | null,
+  ): Promise<GistBackupStatus>;
+  restoreGistBackup(
+    gistId: string,
+    password: string,
+    allowUnencrypted: boolean,
+    strategy: BackupMergeStrategy,
+  ): Promise<GistBackupRestore>;
+  downloadGistBackup(gistId: string): Promise<string>;
+  gistBackupNeedsRawContent(gistId: string): Promise<boolean>;
+  deleteGistBackup(gistId: string): Promise<GistBackupStatus>;
   exportBackup(scopes: BackupScopeSelection[]): Promise<BackupDocument>;
   previewBackup(
     input: unknown,

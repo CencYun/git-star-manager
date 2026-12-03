@@ -9,6 +9,7 @@
   "host_permissions": ["https://github.com/*"],
   "optional_host_permissions": [
     "https://api.github.com/*",
+    "https://gist.githubusercontent.com/*",
     "https://gitee.com/*"
   ],
   "background": {

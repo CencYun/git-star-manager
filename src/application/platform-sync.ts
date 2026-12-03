@@ -1,4 +1,4 @@
-import type { Platform, Repository } from './types';
+import type { GistBackupOperations, Platform, Repository } from './types';
 
 export interface PlatformIdentity {
   platformUserId: string;
@@ -48,6 +48,7 @@ export interface ApplicationDependencies {
   credentials?: CredentialStore;
   clock?: Clock;
   onSyncProgress?: () => void;
+  gistBackup?: GistBackupOperations;
 }
 
 export class PlatformAdapterError extends Error {

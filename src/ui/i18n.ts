@@ -309,6 +309,65 @@ export const en = {
   backupImportDone: 'Import complete',
   backupInvalid:
     'This file is invalid, unsupported, or too large. Local records were not changed.',
+  gistBackupTitle: 'Optional GitHub Gist backup',
+  gistBackupHelp:
+    'Manual backup only. Use a dedicated GitHub token with the gist scope; this is separate from platform-account connections and does not require connecting Gitee. Forgotten passphrases cannot be recovered.',
+  gistTokenPlaceholder: 'Personal access token with gist scope',
+  gistAuthorize: 'Authorize Gist',
+  gistAuthorizing: 'Authorizing Gist…',
+  gistIdentity: 'Gist authorization identity',
+  gistNotAuthorized: 'Not authorized',
+  gistDisconnect: 'Remove Gist authorization',
+  gistDisconnectConfirm:
+    'Remove the saved Gist token? This does not delete the remote Gist or revoke the token at GitHub.',
+  gistDisconnectDone:
+    'Gist token removed from this browser. Remote Gists and platform accounts are unchanged.',
+  gistList: 'List my Gists',
+  gistSelect: 'Backup target Gist',
+  gistNoGists: 'No manageable Gists found.',
+  gistNoTarget: 'No target selected',
+  gistScopeUnknown: 'Encrypted backup scope is hidden until restore preview.',
+  gistPassphraseRequired: 'Enter the backup passphrase first.',
+  gistPublic: 'Public Gist',
+  gistSecret: 'Secret Gist · anyone with its URL can read',
+  gistBackupScopes: 'Gist backup data range',
+  gistGiteeLocal: 'Gitee data stays local unless its scope is selected.',
+  gistScopesEmpty: 'Select at least one data range.',
+  gistLastSuccess: 'Last successful backup',
+  gistNeverBackedUp: 'No successful backup from this browser yet.',
+  gistBackup: 'Back up to selected Gist',
+  gistCreateSeparate: 'Create separate Gist backup',
+  gistBackupDone: 'Gist backup uploaded.',
+  gistPassphrase: 'Independent backup passphrase',
+  gistPassphraseHelp:
+    'Required for the default encrypted backup. It is never stored; use the same passphrase on the recovery device.',
+  gistDownload: 'Download current Gist backup content',
+  gistDownloadDone: 'Gist backup content downloaded.',
+  gistRawPermissionHelp:
+    'This Gist backup exceeds GitHub’s inline file response. Allow access to gist.githubusercontent.com, then retry.',
+  gistRawPermission: 'Allow access to the full backup file',
+  gistRawPermissionGranted: 'Access granted. Retry restore or download.',
+  gistRestore: 'Preview Gist restore',
+  gistRestoreScopes: 'Included platform accounts',
+  gistPlainOption: 'Advanced: allow an unencrypted Secret Gist backup',
+  gistPlainDisclosure:
+    'Anyone with the URL can read unencrypted data. Secret Gists are not private or access-controlled; public Gists may be discoverable. Encryption stays on by default.',
+  gistPlainConfirm:
+    'Upload unencrypted management data to this Secret Gist? Anyone with its URL can read it.',
+  gistPlainRestricted: 'Unencrypted backup is allowed only for Secret Gists.',
+  gistDelete: 'Delete remote Gist',
+  gistDeleteConfirm: 'Delete this entire remote Gist?',
+  gistDeleteImpact:
+    'All files in the Gist will be deleted. Local records and platform accounts remain unchanged.',
+  gistDeleteDone:
+    'Remote Gist deleted; local records and platform accounts are unchanged.',
+  gistBackupDecryptError:
+    'Wrong passphrase or authentication failed. No local records were changed.',
+  gistBackupUnencryptedError:
+    'This backup is unencrypted. Enable the advanced option only for a trusted Secret Gist; plaintext from public Gists is rejected.',
+  gistTooLarge:
+    'Gist backup exceeds the 9 MiB file limit; select fewer scopes.',
+  gistNotFound: 'The selected Gist or backup file was not found.',
 } as const;
 
 const zh: Record<keyof typeof en, string> = {
@@ -604,6 +663,61 @@ const zh: Record<keyof typeof en, string> = {
     '将显示的合并结果应用到本地记录？身份不明确的项目及超出标签上限的合并会跳过。',
   backupImportDone: '导入完成',
   backupInvalid: '文件无效、版本不支持或文件过大，未修改本地记录。',
+  gistBackupTitle: '可选的 GitHub Gist 云端备份',
+  gistBackupHelp:
+    '仅手动备份。使用单独的 GitHub gist scope Token；它与平台账号连接独立，也不要求连接 Gitee。忘记加密密码后无法恢复。',
+  gistTokenPlaceholder: '粘贴具有 gist scope 的个人访问 Token',
+  gistAuthorize: '授权 Gist',
+  gistAuthorizing: '正在授权 Gist…',
+  gistIdentity: 'Gist 授权身份',
+  gistNotAuthorized: '尚未授权',
+  gistDisconnect: '移除 Gist 授权',
+  gistDisconnectConfirm:
+    '移除此浏览器保存的 Gist Token？这不会删除云端 Gist，也不会在 GitHub 撤销 Token。',
+  gistDisconnectDone:
+    '此浏览器中的 Gist Token 已移除；云端 Gist 和平台账号未更改。',
+  gistList: '列出我的 Gist',
+  gistSelect: '备份目标 Gist',
+  gistNoGists: '没有找到可管理的 Gist。',
+  gistNoTarget: '未选择目标',
+  gistScopeUnknown: '加密备份范围在恢复预览前不可见。',
+  gistPassphraseRequired: '请先输入备份密码。',
+  gistPublic: '公开 Gist',
+  gistSecret: 'Secret Gist · 任何拿到 URL 的人都可读取',
+  gistBackupScopes: 'Gist 备份数据范围',
+  gistGiteeLocal: 'Gitee 数据默认留在本地；只有选择对应范围时才会备份。',
+  gistScopesEmpty: '至少选择一个数据范围。',
+  gistLastSuccess: '上次成功备份',
+  gistNeverBackedUp: '此浏览器尚无成功的 Gist 备份。',
+  gistBackup: '备份到所选 Gist',
+  gistCreateSeparate: '另建 Gist 备份',
+  gistBackupDone: 'Gist 备份已上传。',
+  gistPassphrase: '独立备份密码',
+  gistPassphraseHelp:
+    '默认加密备份需要此密码。密码不会保存；恢复设备必须输入相同密码。',
+  gistDownload: '下载当前 Gist 备份内容',
+  gistDownloadDone: 'Gist 备份内容已下载。',
+  gistRawPermissionHelp:
+    '此 Gist 备份超过 GitHub 的内嵌文件返回限制；允许访问 gist.githubusercontent.com 后重试。',
+  gistRawPermission: '允许读取完整备份文件',
+  gistRawPermissionGranted: '已授权；请重试恢复或下载。',
+  gistRestore: '预览 Gist 恢复',
+  gistRestoreScopes: '备份包含的平台账号',
+  gistPlainOption: '高级选项：允许未加密的 Secret Gist 备份',
+  gistPlainDisclosure:
+    '任何拿到 URL 的人都能读取未加密数据。Secret Gist 并非私有或访问受控；公开 Gist 还可能被检索发现。默认保持加密。',
+  gistPlainConfirm:
+    '要向此 Secret Gist 上传未加密管理数据吗？任何拿到 URL 的人都能读取。',
+  gistPlainRestricted: '未加密备份只能写入 Secret Gist。',
+  gistDelete: '删除云端 Gist',
+  gistDeleteConfirm: '确定删除整个云端 Gist？',
+  gistDeleteImpact: '这会删除该 Gist 的全部文件。本地记录和平台账号保持不变。',
+  gistDeleteDone: '云端 Gist 已删除；本地记录和平台账号未更改。',
+  gistBackupDecryptError: '密码错误或密文认证失败；未修改本地记录。',
+  gistBackupUnencryptedError:
+    '此备份未加密。仅对可信的 Secret Gist 启用高级选项；公开 Gist 中的明文会被拒绝。',
+  gistTooLarge: 'Gist 备份超过 9 MiB 文件限制；请减少备份范围。',
+  gistNotFound: '找不到所选 Gist 或备份文件。',
 };
 
 export type TranslationKey = keyof typeof en;
@@ -641,6 +755,14 @@ export function errorKey(error: unknown): TranslationKey {
       return 'syncErrorUnsupported';
     case 'unconfirmed':
       return 'claimUnconfirmed';
+    case 'backup-decrypt':
+      return 'gistBackupDecryptError';
+    case 'backup-unencrypted':
+      return 'gistBackupUnencryptedError';
+    case 'gist-too-large':
+      return 'gistTooLarge';
+    case 'not-found':
+      return 'gistNotFound';
     default:
       return 'unknownError';
   }
