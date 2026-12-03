@@ -323,12 +323,13 @@ export function createGistBackupService(
           return { next: null, result: status(latest) };
         if (latest.token !== token || latest.identity?.id !== identity.id)
           throw new ApplicationError('conflict');
+        const sameTarget = latest.target?.id === gist.id;
         const next = {
           ...latest,
           target: gistSummary(gist),
-          scopes: [],
-          encrypted: true,
-          lastSuccessAt: null,
+          ...(sameTarget
+            ? {}
+            : { scopes: [], encrypted: true, lastSuccessAt: null }),
         };
         return { next, result: status(next) };
       });

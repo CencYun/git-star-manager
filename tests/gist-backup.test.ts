@@ -293,6 +293,23 @@ describe('manual Gist backup service', () => {
     });
     expect(gists.has('existing-id')).toBe(true);
   });
+  it('preserves backup metadata when reselecting the same Gist', async () => {
+    const { service } = serviceFixture();
+    await service.authorize('gist-token');
+    await service.select('existing-id');
+    const saved = await service.upload(
+      'encrypted payload',
+      scopes,
+      true,
+      false,
+      'existing-id',
+    );
+
+    const reselected = await service.select('existing-id');
+
+    expect(reselected.scopes).toEqual(saved.scopes);
+    expect(reselected.lastSuccessAt).toBe(saved.lastSuccessAt);
+  });
   it('keeps the newest Gist selection and ignores selections after authorization changes', async () => {
     const { service, delayGet } = serviceFixture();
     await service.authorize('gist-token');
