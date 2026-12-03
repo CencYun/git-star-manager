@@ -373,7 +373,9 @@ test('encrypted Gist backup restores manually between independent browser profil
     await expect(
       recovery.getByRole('button', { name: 'Confirm import', exact: true }),
     ).toBeVisible();
-    await expect(recovery.getByText(/GitHub · Unclaimed/)).toBeVisible();
+    await expect(
+      recovery.getByText(/Included platform accounts: GitHub · Unclaimed/),
+    ).toBeVisible();
     await recovery
       .getByRole('button', { name: 'Confirm import', exact: true })
       .click();
@@ -491,17 +493,14 @@ test('auto sync status and field selection converge between independent extensio
     await b.getByLabel('Backup target Gist').selectOption('fixture-1');
     await password(b).fill(passphrase);
     await b.getByRole('button', { name: 'Preview Gist restore' }).click();
-    await b
-      .getByRole('button', { name: 'Confirm import', exact: true })
-      .click();
-    await b
-      .getByRole('dialog')
-      .getByRole('button', { name: 'Continue', exact: true })
-      .click();
-    await b.getByLabel('Library filter').selectOption({ label: 'All records' });
     await expect(
-      b.getByRole('textbox', { name: 'Note', exact: true }),
-    ).toHaveValue('Common baseline');
+      b.getByText('Included platform accounts: GitHub · Unclaimed'),
+    ).toBeVisible();
+    const gistRange = b.getByRole('group', { name: 'Gist backup data range' });
+    await expect(
+      gistRange.getByRole('checkbox', { name: 'GitHub · Unclaimed' }),
+    ).toBeChecked();
+    await b.getByLabel('Library filter').selectOption({ label: 'All records' });
     const enable = (page: Page) =>
       page.getByRole('button', { name: 'Enable automatic sync', exact: true });
     const unlock = (page: Page) =>
@@ -517,6 +516,12 @@ test('auto sync status and field selection converge between independent extensio
       await run(page).click();
       await expect(status(page)).toHaveText('Sync up to date');
     }
+    await expect(
+      b.getByRole('textbox', { name: 'Note', exact: true }),
+    ).toHaveValue('Common baseline');
+    await expect(
+      gistRange.getByRole('checkbox', { name: 'GitHub · Unclaimed' }),
+    ).toHaveCount(1);
     await b
       .getByRole('button', { name: 'Lock automatic sync', exact: true })
       .click();

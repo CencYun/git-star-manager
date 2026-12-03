@@ -17,7 +17,10 @@ import type {
   Platform,
   StarProject,
 } from '../application/types';
-import { MAX_BACKUP_BYTES } from '../application/backup';
+import {
+  backupScopeSelectionKey,
+  MAX_BACKUP_BYTES,
+} from '../application/backup';
 import { applicationClient } from '../runtime/client';
 import { errorKey, type TranslationKey } from './i18n';
 import {
@@ -491,7 +494,7 @@ function BackupControls({ snapshot }: { snapshot: AppSnapshot }) {
                   : {}),
               }
             : { platform, kind: 'unclaimed', id: project.scope.id };
-      const key = JSON.stringify(selection);
+      const key = backupScopeSelectionKey(selection);
       entries.set(key, {
         selection,
         label: `${t[platform]} · ${projectScopeLabel(project.scope, t)}`,

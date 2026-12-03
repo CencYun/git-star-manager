@@ -7,6 +7,7 @@ import type {
   GistSummary,
   PlatformAccount,
 } from '../application/types';
+import { backupScopeSelectionKey } from '../application/backup';
 import { applicationClient } from '../runtime/client';
 import { errorKey, type TranslationKey } from './i18n';
 import { useConfirmation } from './confirmation';
@@ -26,7 +27,7 @@ function scopeLabel(
   labels: ReadonlyMap<string, string>,
   t: ReturnType<typeof useUI>['t'],
 ) {
-  const label = labels.get(JSON.stringify(selection));
+  const label = labels.get(backupScopeSelectionKey(selection));
   if (label) return label;
   if (selection.kind === 'pending-account')
     return `${t[selection.platform]} · ${selection.login}`;
@@ -119,7 +120,7 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
         : []),
     ];
     for (const selection of available) {
-      const key = JSON.stringify(selection);
+      const key = backupScopeSelectionKey(selection);
       if (!options.has(key))
         options.set(key, {
           key,
@@ -136,7 +137,7 @@ export function GistBackupControls({ scopes }: { scopes: ScopeOption[] }) {
   const checkedScopeKeys =
     selectedScopeKeys ??
     (defaults?.length
-      ? defaults.map((scope) => JSON.stringify(scope))
+      ? defaults.map(backupScopeSelectionKey)
       : scopeOptions
           .filter(({ selection }) => selection.platform === 'github')
           .map(({ key }) => key));

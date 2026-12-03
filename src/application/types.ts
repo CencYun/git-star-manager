@@ -144,7 +144,7 @@ export interface GistBackupOperations {
   ): Promise<void>;
 }
 
-export type GistSyncField = keyof RecordFields;
+export type GistSyncField = keyof RecordFields | 'present';
 
 export interface GistSyncStatus {
   targetId: string | null;
@@ -169,7 +169,11 @@ export interface GistSyncConflict {
   scope: BackupProjectScope;
   field: GistSyncField;
   localVersion: string | null;
-  versions: { id: string; value: string | string[]; deleted: boolean }[];
+  versions: {
+    id: string;
+    value: string | string[] | boolean;
+    deleted: boolean;
+  }[];
 }
 
 export interface Repository {

@@ -117,6 +117,7 @@ export type RpcResult<T> =
         | 'gist-too-large'
         | 'gist-sync-base'
         | 'gist-sync-active'
+        | 'gist-sync-identity'
         | 'not-found';
     };
 

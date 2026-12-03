@@ -333,6 +333,8 @@ export const en = {
     'Automatic sync needs the original encrypted Secret Gist backup. Select an encrypted backup or create a separate one.',
   gistSyncActiveError:
     'This Gist contains a sync baseline. Create a separate Gist for a new manual backup.',
+  gistSyncIdentityError:
+    'A repository URL matches multiple identities. Review those records in the manager. Other records can still sync.',
   gistSyncConflicts: 'Sync conflicts',
   gistSyncConflictsHelp:
     'Compare the versions below and choose what each device should keep. Other fields can continue syncing.',
@@ -342,6 +344,9 @@ export const en = {
   gistSyncLocalVersion: 'This device',
   gistSyncRemoteVersion: 'Cloud version',
   gistSyncEmptyVersion: 'Cleared',
+  gistSyncRecord: 'Project record',
+  gistSyncKeepRecord: 'Keep the record and its edits',
+  gistSyncRemoveRecord: 'Remove the record',
   gistSyncConfirmChoice: 'Confirm selected version',
   gistSyncResolved: 'Version confirmed. The choice is queued for sync.',
   gistSyncResolutionConfirm:
@@ -725,6 +730,8 @@ const zh: Record<keyof typeof en, string> = {
     '自动同步需要原有的加密 Secret Gist 备份。请选择加密备份或创建单独的备份。',
   gistSyncActiveError:
     '此 Gist 保存了同步基线。请创建单独的 Gist 进行新的手动备份。',
+  gistSyncIdentityError:
+    '同一仓库地址对应多个身份。请在管理页核对相关记录。其他记录仍可同步。',
   gistSyncConflicts: '同步冲突',
   gistSyncConflictsHelp:
     '比较下方版本，选择要在各设备保留的值。其他字段可以继续同步。',
@@ -734,6 +741,9 @@ const zh: Record<keyof typeof en, string> = {
   gistSyncLocalVersion: '此设备的值',
   gistSyncRemoteVersion: '云端版本',
   gistSyncEmptyVersion: '已清除',
+  gistSyncRecord: '项目记录',
+  gistSyncKeepRecord: '保留记录及其改动',
+  gistSyncRemoveRecord: '删除记录',
   gistSyncConfirmChoice: '确认所选版本',
   gistSyncResolved: '版本已确认，等待同步。',
   gistSyncResolutionConfirm: '保留此版本并将选择同步到其他设备？',
@@ -837,6 +847,8 @@ export function errorKey(error: unknown): TranslationKey {
       return 'gistBackupUnencryptedError';
     case 'gist-sync-base':
       return 'gistSyncBaseError';
+    case 'gist-sync-identity':
+      return 'gistSyncIdentityError';
     case 'gist-sync-active':
       return 'gistSyncActiveError';
     case 'gist-too-large':

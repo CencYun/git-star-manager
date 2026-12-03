@@ -1,5 +1,6 @@
 import { validateBackupScopes, validateUniqueBackupScopes } from './backup';
 import {
+  ambiguousSyncKeys,
   blankHeads,
   cloudValues,
   emptySyncValues,
@@ -70,7 +71,7 @@ type Checkpoint = {
   tick: number;
   authored: SyncEntry[];
   enrolled: LocalProject[];
-  deletions: SyncProject[];
+  deletions: { id: string; project: SyncProject }[];
   tracked: Tracked[];
   conflicts: Conflict[];
 };
@@ -149,12 +150,16 @@ function nextTime(current: Config): number {
     : Math.max(current.nextCheck, current.pending ? current.due : 0);
 }
 
-function makeIndex<T>(items: T[], getKey: (item: T) => string): Map<string, T> {
+function indexRecords<T extends { project: SyncProject }>(
+  items: T[],
+  key: (project: SyncProject) => string,
+  ambiguous: Set<string>,
+): Map<string, T> {
   const indexed = new Map<string, T>();
   for (const item of items) {
-    const key = getKey(item);
-    if (indexed.has(key)) throw new ApplicationError('conflict');
-    indexed.set(key, item);
+    const id = key(item.project);
+    if (indexed.has(id)) ambiguous.add(id);
+    indexed.set(id, item);
   }
   return indexed;
 }
@@ -197,36 +202,49 @@ async function reconcile(
   const local = await storage.snapshot(tx, current.scopes);
   const inScope = (project: SyncProject) =>
     local.selectedScopes.has(scopeKey(project));
-  const previous = saved.tracked.filter((item) => inScope(item.project));
-  const initial = saved.enrolled.filter(({ project }) => inScope(project));
-  const deletions = saved.deletions.filter(inScope);
-  const seed = cloud.seed.projects
-    .map(seedEntry)
-    .filter((entry) => inScope(entry.project));
+  const seed = cloud.seed.projects.map(seedEntry);
   const published = cloud.versions.flatMap((version) => version.entries);
-  const remote = published.filter((entry) => inScope(entry.project));
-  const own = saved.authored.filter((entry) => inScope(entry.project));
-  const key = indexSyncProjects([
-    ...seed.map((entry) => entry.project),
-    ...published.map((entry) => entry.project),
-    ...saved.authored.map((entry) => entry.project),
-    ...previous.map((item) => item.project),
-    ...initial.map((item) => item.project),
-    ...deletions,
-    ...local.projects.map((item) => item.project),
-  ]);
-  const localByKey = makeIndex(local.projects, (item) => key(item.project));
-  const priorByKey = makeIndex(previous, (item) => key(item.project));
-  const initialByKey = makeIndex(initial, (item) => key(item.project));
+  const projectReferences = [
+    ...seed,
+    ...published,
+    ...saved.authored,
+    ...saved.tracked,
+    ...saved.enrolled,
+    ...saved.deletions,
+    ...local.projects,
+  ]
+    .map(({ project }) => project)
+    .filter(inScope);
+  const key = indexSyncProjects(projectReferences);
+  const ambiguous = ambiguousSyncKeys(projectReferences, key);
+  const select = <T extends { project: SyncProject }>(items: T[]) =>
+    items.filter(({ project }) => inScope(project));
+  const localByKey = indexRecords(local.projects, key, ambiguous);
+  const priorByKey = indexRecords(select(saved.tracked), key, ambiguous);
+  const initialByKey = indexRecords(select(saved.enrolled), key, ambiguous);
   const deletedByKey = new Map(
-    deletions.map((project) => [key(project), project]),
+    select(saved.deletions).map((entry) => [key(entry.project), entry]),
   );
-  const seedByKey = makeIndex(seed, (entry) => key(entry.project));
-  const seedHeads = mergeSyncEntries(seed, key);
-  const remoteHeads = mergeSyncEntries([...seed, ...remote], key);
+  const seedByKey = indexRecords(select(seed), key, ambiguous);
+  const eligible = (project: SyncProject) =>
+    inScope(project) && !ambiguous.has(key(project));
+  const selected = <T extends { project: SyncProject }>(items: T[]) =>
+    items.filter(({ project }) => eligible(project));
+  const base = selected(seed);
+  const own = selected(saved.authored);
+  const remote = selected(published);
+  const seedHeads = mergeSyncEntries(base, key);
+  // Never regress behind a version already observed in a durable checkpoint.
+  const seen = packHeads(
+    new Map(
+      selected(saved.tracked).map(({ project, head }) => [key(project), head]),
+    ),
+  );
+  const remoteHeads = mergeSyncEntries([...base, ...seen, ...remote], key);
   const priorOwn = mergeSyncEntries(own, key);
   const additions: SyncEntry[] = [];
   const tick = saved.tick + 1;
+  const retainedReplacements = new Set<string>();
 
   for (const id of new Set([
     ...localByKey.keys(),
@@ -234,6 +252,7 @@ async function reconcile(
     ...initialByKey.keys(),
     ...deletedByKey.keys(),
   ])) {
+    if (ambiguous.has(id)) continue;
     const item = localByKey.get(id);
     const prior = priorByKey.get(id);
     const initialItem = initialByKey.get(id);
@@ -249,21 +268,24 @@ async function reconcile(
       continue;
     const project = item
       ? projectMetadata(item.project)
-      : (prior?.project ?? initialItem?.project ?? deleted);
+      : (prior?.project ?? initialItem?.project ?? deleted?.project);
     if (!project) continue;
     const values = item ? valuesOf(item.project) : emptySyncValues;
     const before =
       prior?.values ?? (initialItem && valuesOf(initialItem.project));
     const cloudHead = remoteHeads.get(id);
+    const hasPersonalContent = syncFields.some(
+      (field) => !equalValue(values[field], emptySyncValues[field]),
+    );
     const isReappearance = item && before && !before.present;
-    const explicitRestore =
-      isReappearance &&
-      syncFields.some(
-        (field) => !equalValue(values[field], emptySyncValues[field]),
-      );
+    const editedReplacement =
+      deleted && item && item.id !== deleted.id && hasPersonalContent;
+    if (editedReplacement) retainedReplacements.add(id);
     let changes: Partial<SyncValues>;
-    if (deleted || (!item && before?.present)) changes = { present: false };
-    else if (explicitRestore) changes = { ...values };
+    if (editedReplacement || (isReappearance && hasPersonalContent))
+      changes = { ...values };
+    else if (deleted || (!item && before?.present))
+      changes = { present: false };
     else if (isReappearance) changes = {};
     else if (prior) changes = recordChanges(prior.values, values);
     else
@@ -271,9 +293,17 @@ async function reconcile(
         ...firstChanges(values, seedByKey.get(id), cloudHead),
         ...(before && recordChanges(before, values)),
       };
+    // A personal edit also asserts existence against a concurrent removal.
+    if (
+      !deleted &&
+      before?.present &&
+      item &&
+      syncFields.some((field) => changes[field] !== undefined)
+    )
+      changes.present = true;
     const metadataChanged =
       item &&
-      !deleted &&
+      (!deleted || editedReplacement) &&
       !isReappearance &&
       (prior ? !sameMetadata(prior.project, project) : !cloudHead);
     if (!Object.keys(changes).length && !metadataChanged) continue;
@@ -305,16 +335,21 @@ async function reconcile(
   const localAuthored = mergeSyncEntries([...own, ...additions], key);
   const selectedAuthored = packHeads(localAuthored);
   const merged = mergeSyncEntries(
-    [...seed, ...remote, ...selectedAuthored],
+    [...base, ...seen, ...remote, ...selectedAuthored],
     key,
   );
-  const tracked = saved.tracked.filter((item) => !inScope(item.project));
+  const tracked = saved.tracked.filter(({ project }) => !eligible(project));
   const conflicts = saved.conflicts.filter(
     ({ head }) => !inScope(head.project),
   );
   for (const [id, head] of merged) {
     const item = localByKey.get(id);
-    const localValues = item ? valuesOf(item.project) : undefined;
+    const localValues =
+      deletedByKey.has(id) && !retainedReplacements.has(id)
+        ? emptySyncValues
+        : item
+          ? valuesOf(item.project)
+          : undefined;
     const values = cloudValues(head, localValues);
     const localId = await storage.apply(tx, item, head.project, values);
     tracked.push({
@@ -323,22 +358,23 @@ async function reconcile(
       values,
       head,
     });
-    for (const view of syncConflicts(id, head, localValues ?? values))
+    for (const view of syncConflicts(id, head, values))
       conflicts.push({ key: id, view, head });
   }
   const deviceFiles = cloud.versions.filter(
     (version) => version.device === saved.device,
   );
-  const publishedOwn = deviceFiles.flatMap((version) => version.entries);
+  const publishedOwn = deviceFiles.flatMap((version) =>
+    selected(version.entries),
+  );
   const remoteOwn = mergeSyncEntries(publishedOwn, key);
   const outgoing = entriesCover(remoteOwn, selectedAuthored, key)
     ? null
     : packHeads(mergeSyncEntries([...publishedOwn, ...selectedAuthored], key));
-  const superseded = outgoing
+  const compacted = outgoing && mergeSyncEntries(outgoing, key);
+  const superseded = compacted
     ? deviceFiles
-        .filter(({ entries }) =>
-          entriesCover(mergeSyncEntries(outgoing, key), entries, key),
-        )
+        .filter(({ entries }) => entriesCover(compacted, entries, key))
         .map(({ name }) => name)
     : [];
   await result(
@@ -347,16 +383,16 @@ async function reconcile(
       baseline: cloud.baseline,
       tick: additions.length ? tick : saved.tick,
       authored: [
-        ...saved.authored.filter((entry) => !inScope(entry.project)),
+        ...saved.authored.filter(({ project }) => !eligible(project)),
         ...selectedAuthored,
       ],
-      enrolled: saved.enrolled.filter(({ project }) => !inScope(project)),
-      deletions: saved.deletions.filter((project) => !inScope(project)),
+      enrolled: saved.enrolled.filter(({ project }) => !eligible(project)),
+      deletions: saved.deletions.filter(({ project }) => !eligible(project)),
       tracked,
       conflicts,
     } satisfies Checkpoint),
   );
-  return { outgoing, superseded };
+  return { outgoing, superseded, hasAmbiguity: ambiguous.size > 0 };
 }
 
 export function createGistSync(
@@ -531,10 +567,13 @@ export function createGistSync(
         const setup = await currentRun(tx, original, signal);
         await putConfig(tx, {
           ...setup,
-          pending: setup.due > 0,
-          error: null,
-          lastSuccessAt: new Date(now()).toISOString(),
-          nextCheck: setup.due > 0 ? 0 : now() + POLL_INTERVAL,
+          pending: setup.due > 0 || prepared.hasAmbiguity,
+          error: prepared.hasAmbiguity ? 'gist-sync-identity' : null,
+          lastSuccessAt: prepared.hasAmbiguity
+            ? setup.lastSuccessAt
+            : new Date(now()).toISOString(),
+          nextCheck:
+            setup.due > 0 && !prepared.hasAmbiguity ? 0 : now() + POLL_INTERVAL,
         });
       });
     } catch (error) {
@@ -567,16 +606,14 @@ export function createGistSync(
       const local = await storage.snapshot(tx, setup.scopes);
       const removed = local.projects
         .filter(({ id }) => ids.has(id))
-        .map(({ project }) => projectMetadata(project));
+        .map(({ id, project }) => ({ id, project: projectMetadata(project) }));
       if (!removed.length) return;
       const saved = await checkpoint(tx, setup.targetId);
-      const key = indexSyncProjects([...saved.deletions, ...removed]);
+      const deletions = [...saved.deletions, ...removed];
+      const key = indexSyncProjects(deletions.map(({ project }) => project));
       saved.deletions = [
         ...new Map(
-          [...saved.deletions, ...removed].map((project) => [
-            key(project),
-            project,
-          ]),
+          deletions.map((entry) => [key(entry.project), entry]),
         ).values(),
       ];
       await result(tx.objectStore(gistSyncStore).put(saved));
@@ -734,12 +771,16 @@ export function createGistSync(
           (item) => key(item.project) === conflict.key,
         );
         const item = local.projects.find(
-          (candidate) => candidate.id === tracked?.localId,
+          (candidate) => key(candidate.project) === conflict.key,
         );
-        if (!tracked || !item || key(item.project) !== conflict.key)
-          throw new ApplicationError('conflict');
-        const values = valuesOf(item.project);
         const field = conflict.view.field;
+        if (
+          !tracked ||
+          (item?.id ?? null) !== tracked.localId ||
+          (field !== 'present' && !item)
+        )
+          throw new ApplicationError('conflict');
+        const values = item ? valuesOf(item.project) : emptySyncValues;
         if (!equalValue(values[field], tracked.values[field]))
           throw new ApplicationError('conflict');
         const tick = saved.tick + 1;
@@ -750,21 +791,39 @@ export function createGistSync(
           saved.device,
           tick,
         );
-        const updated = revision.fields[field];
-        if (!updated) throw new ApplicationError('invalid');
-        await storage.apply(tx, item, conflict.head.project, {
-          ...values,
-          [field]: updated.value,
-        });
-        Object.assign(tracked.values, { [field]: updated.value });
-        Object.assign(tracked.head.fields, { [field]: [updated] });
+        const head = mergeSyncEntries(
+          [...packHeads(new Map([[conflict.key, tracked.head]])), revision],
+          key,
+        ).get(conflict.key);
+        if (!head) throw new ApplicationError('invalid');
+        const resolved = cloudValues(head, values);
+        const next =
+          field === 'present'
+            ? resolved
+            : { ...values, [field]: resolved[field] };
+        tracked.localId = await storage.apply(
+          tx,
+          item,
+          conflict.head.project,
+          next,
+        );
+        tracked.values = {
+          ...tracked.values,
+          ...(field === 'present' ? next : { [field]: next[field] }),
+        };
+        tracked.head = head;
         saved.tick = tick;
         saved.authored = packHeads(
           mergeSyncEntries([...saved.authored, revision], key),
         );
-        saved.conflicts = saved.conflicts.filter(
-          ({ view }) => view.id !== choice.id,
-        );
+        saved.conflicts = [
+          ...saved.conflicts.filter(({ key }) => key !== conflict.key),
+          ...syncConflicts(conflict.key, head, tracked.values).map((view) => ({
+            key: conflict.key,
+            view,
+            head,
+          })),
+        ];
         await result(tx.objectStore(gistSyncStore).put(saved));
         await putConfig(tx, {
           ...setup,

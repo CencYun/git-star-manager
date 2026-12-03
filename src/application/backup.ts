@@ -188,18 +188,22 @@ export function validateBackupScopes(value: unknown): BackupScopeSelection[] {
   });
 }
 
+export function backupScopeSelectionKey(scope: BackupScopeSelection): string {
+  switch (scope.kind) {
+    case 'platform-account':
+      return `${scope.platform}:account:${scope.accountId}`;
+    case 'unclaimed':
+      return `${scope.platform}:unclaimed:${scope.id}`;
+    case 'pending-account':
+      if (scope.platformUserId)
+        return `${scope.platform}:user:${scope.platformUserId}`;
+      return `${scope.platform}:login:${scope.platform === 'github' ? scope.login.toLowerCase() : scope.login}`;
+  }
+}
+
 export function validateUniqueBackupScopes(
   scopes: BackupScopeSelection[],
 ): void {
-  const keys = new Set<string>();
-  for (const scope of scopes) {
-    const key =
-      scope.kind === 'platform-account'
-        ? `${scope.platform}:account:${scope.accountId}`
-        : scope.kind === 'pending-account'
-          ? `${scope.platform}:pending:${scope.platformUserId ?? scope.login}`
-          : `${scope.platform}:unclaimed:${scope.id}`;
-    if (keys.has(key)) throw new ApplicationError('invalid');
-    keys.add(key);
-  }
+  if (new Set(scopes.map(backupScopeSelectionKey)).size !== scopes.length)
+    throw new ApplicationError('invalid');
 }

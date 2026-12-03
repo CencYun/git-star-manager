@@ -20,6 +20,7 @@ export class ApplicationError extends Error {
       | 'gist-too-large'
       | 'gist-sync-base'
       | 'gist-sync-active'
+      | 'gist-sync-identity'
       | 'not-found',
   ) {
     super(code);

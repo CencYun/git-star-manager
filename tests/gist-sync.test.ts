@@ -1,5 +1,6 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it } from 'vitest';
+import { decryptBackupPayload } from '../src/application/gist-crypto';
 import { createApplication } from '../src/application/application';
 import type { ApplicationDependencies } from '../src/application/platform-sync';
 import type { BackupScopeSelection } from '../src/application/types';
@@ -24,6 +25,7 @@ function cloudFixture() {
   let limitWrites = false;
   let exists = false;
   let lostReply = false;
+  let staleRead: Map<string, string> | undefined;
   const clock = { now: () => new Date(Date.UTC(2026, 10, 1) + now) };
   const otherFiles = new Map<string, string>();
   const gist = (id: string, entries: Map<string, string>) => ({
@@ -50,6 +52,11 @@ function cloudFixture() {
     }
     if (method === 'POST') exists = true;
     if (id === target && !exists) return Response.json({}, { status: 404 });
+    if (id === target && method === 'GET' && staleRead) {
+      const entries = staleRead;
+      staleRead = undefined;
+      return Response.json(gist(id, entries));
+    }
     if (method === 'POST' || method === 'PATCH') {
       if (method === 'PATCH' && limitWrites)
         return Response.json({}, { status: 429 });
@@ -153,6 +160,9 @@ function cloudFixture() {
     setRateLimit(value: boolean) {
       limitWrites = value;
     },
+    returnStaleSnapshotOnce(snapshot: Map<string, string>) {
+      staleRead = snapshot;
+    },
     loseNextReply() {
       lostReply = true;
     },
@@ -164,7 +174,9 @@ type App = Awaited<
 >['app'];
 
 async function edit(app: App, fields: { note?: string; explanation?: string }) {
-  const [project] = (await app.snapshot()).projects;
+  const project = (await app.snapshot()).projects.find(
+    (item) => item.repository.url === url,
+  );
   if (!project) throw new Error('Missing fixture project');
   const { note, explanation, tags, revision } = project.record;
   return app.saveRecord(
@@ -226,7 +238,7 @@ describe('encrypted Gist automatic sync', () => {
     await edit(b, { explanation: 'written offline on B' });
     const held = cloud.holdPatches(2);
     const writes = Promise.all([a.runGistSync(true), b.runGistSync(true)]);
-    await held.reached;
+    await expectPatch(held.reached, writes, a);
     expect(await a.getGistSyncStatus()).toMatchObject({ state: 'syncing' });
     held.release();
     await writes;
@@ -282,6 +294,7 @@ describe('encrypted Gist automatic sync', () => {
     );
     if (!conflict || !selected) throw new Error('Missing comparison');
     expect(conflict.localVersion).not.toBe(selected.id);
+    const unresolvedSnapshot = new Map(cloud.files);
     await b.resolveGistSyncConflict({ id: conflict.id, version: selected.id });
     await expect(
       b.resolveGistSyncConflict({ id: conflict.id, version: selected.id }),
@@ -299,6 +312,10 @@ describe('encrypted Gist automatic sync', () => {
     });
     expect(await a.getGistSyncConflicts()).toEqual([]);
     expect(await b.getGistSyncConflicts()).toEqual([]);
+    cloud.returnStaleSnapshotOnce(unresolvedSnapshot);
+    await a.runGistSync(true);
+    await expectRecord(a, { note: 'choose local' });
+    expect(await a.getGistSyncConflicts()).toEqual([]);
     const recovery = await b.restoreGistBackup(
       target,
       password,
@@ -467,7 +484,7 @@ describe('encrypted Gist automatic sync', () => {
     await edit(a, { note: 'superseded queued edit' });
     let held = cloud.holdPatches(1);
     let writing = a.runGistSync(true);
-    await held.reached;
+    await expectPatch(held.reached, writing, a);
     await a.configureGistSync(target, giteeScopes, true);
     held.release();
     await writing;
@@ -475,7 +492,7 @@ describe('encrypted Gist automatic sync', () => {
 
     held = cloud.holdPatches(1);
     writing = a.runGistSync(true);
-    await held.reached;
+    await expectPatch(held.reached, writing, a);
     const base = cloud.files.get('star-manager-backup.json');
     if (!base) throw new Error('Missing encrypted baseline');
     cloud.otherFiles.set('star-manager-backup.json', base);
@@ -511,44 +528,187 @@ describe('encrypted Gist automatic sync', () => {
       ['github', ''],
       ['gitee', 'new range only'],
     ]);
+    const previousFiles = new Set(cloud.otherFiles.keys());
+    await a.configureGistSync(anotherTarget, scopes, true);
+    await edit(a, { note: 'new GitHub edit' });
+    await a.runGistSync(true);
+    const newer = [...cloud.otherFiles].filter(
+      ([name]) => !previousFiles.has(name),
+    );
+    expect(newer).toHaveLength(1);
+    const serialized = newer[0]?.[1];
+    if (!serialized) throw new Error('Missing new checkpoint');
+    const payload = JSON.stringify(
+      await decryptBackupPayload(JSON.parse(serialized), password),
+    );
+    expect(payload).toContain('new GitHub edit');
+    expect(payload).not.toMatch(/gitee\.com|new range only/);
+    expect(
+      (
+        await a.restoreGistBackup(anotherTarget, password, false, 'use-import')
+      ).document.projects.map(({ record }) => record.note),
+    ).toEqual(['new GitHub edit', 'new range only']);
+  });
+
+  it('keeps a concurrent offline edit recoverable until the record removal is confirmed', async () => {
+    const cloud = cloudFixture();
+    const { app: a } = await deviceWithPlatformAccount(cloud);
+    const account = await a.connectAccount('github', 'platform-token');
+    const accountScopes: BackupScopeSelection[] = [
+      { kind: 'platform-account', platform: 'github', accountId: account.id },
+    ];
+    const portableScopes: BackupScopeSelection[] = [
+      {
+        platform: 'github',
+        kind: 'pending-account',
+        login: 'alice',
+        platformUserId: '815',
+      },
+    ];
+    await a.saveGistBackup(accountScopes, password, true, false, target);
+    const b = (await cloud.device()).app;
+    for (const [app, selected] of [
+      [a, accountScopes],
+      [b, portableScopes],
+    ] as const) {
+      await app.configureGistSync(target, selected, true);
+      await app.unlockGistSync(target, password);
+      await app.runGistSync(true);
+    }
+    await edit(b, { note: 'concurrent edit' });
+    await a.deleteAccountData(account.id);
+    await a.runGistSync(true);
+    await b.runGistSync(true);
+    await expectRecord(b, { note: 'concurrent edit' });
+    await a.runGistSync(true);
+    const [comparison] = await a.getGistSyncConflicts();
+    expect(comparison?.field).toBe('present');
+    const keep = comparison?.versions.find(({ value }) => value === true);
+    if (!comparison || !keep) throw new Error('Missing record comparison');
+    const reader = (await cloud.device()).app;
+    expect(
+      (await reader.restoreGistBackup(target, password, false, 'use-import'))
+        .syncConflictCount,
+    ).toBe(1);
+    await a.resolveGistSyncConflict({ id: comparison.id, version: keep.id });
+    await a.runGistSync(true);
+    await b.runGistSync(true);
+    await expectRecord(b, { note: 'concurrent edit' });
+    expect(
+      (await reader.restoreGistBackup(target, password, false, 'use-import'))
+        .document.projects[0]?.record.note,
+    ).toBe('concurrent edit');
+    expect(await a.getGistSyncConflicts()).toEqual([]);
+    expect(await b.getGistSyncConflicts()).toEqual([]);
+  });
+
+  it('keeps an explicit edit to a reobserved record when a prior deletion is still pending', async () => {
+    const cloud = cloudFixture();
+    const { app } = await deviceWithPlatformAccount(cloud);
+    const account = await app.connectAccount('github', 'platform-token');
+    const selected: BackupScopeSelection[] = [
+      { kind: 'platform-account', platform: 'github', accountId: account.id },
+    ];
+    await app.saveGistBackup(selected, password, true, false, target);
+    await app.configureGistSync(target, selected, true);
+    await app.unlockGistSync(target, password);
+    await app.runGistSync(true);
+    await app.deleteAccountData(account.id);
+    await app.syncAccount(account.id);
+    const replacement = (await app.snapshot()).projects.find(
+      ({ scope }) => scope.kind === 'platform-account',
+    );
+    if (!replacement) throw new Error('Missing reobserved record');
+    await app.saveRecord(
+      replacement.id,
+      { note: 'new personal content', explanation: '', tags: [] },
+      replacement.record.revision,
+    );
+    cloud.setRateLimit(true);
+    await app.runGistSync(true);
+    expect(
+      (await app.snapshot()).projects.find(({ id }) => id === replacement.id)
+        ?.record.note,
+    ).toBe('new personal content');
+    expect(await app.getGistSyncStatus()).toMatchObject({
+      state: 'failed',
+      error: 'rate-limited',
+      pending: true,
+    });
+    cloud.setRateLimit(false);
+    await app.runGistSync(true);
+    const reader = (await cloud.device()).app;
+    expect(
+      (await reader.restoreGistBackup(target, password, false, 'use-import'))
+        .document.projects[0]?.record.note,
+    ).toBe('new personal content');
+  });
+
+  it('reports a repository identity ambiguity while syncing independent records', async () => {
+    const cloud = cloudFixture();
+    const source = (await cloud.device(true)).app;
+    const { app } = await cloud.device();
+    const replacedAtUrl = await app.observe(
+      {
+        url,
+        stableId: '8',
+        viewerLogin: 'alice',
+        platformDescription: null,
+        starred: true,
+      },
+      'unused',
+    );
+    const other = await app.observe(
+      {
+        url: 'https://github.com/owner/other',
+        stableId: '9',
+        viewerLogin: 'alice',
+        platformDescription: null,
+        starred: true,
+      },
+      'unused',
+    );
+    if (!replacedAtUrl || !other) throw new Error('Missing fixture record');
+    await app.saveRecord(
+      replacedAtUrl.id,
+      { note: 'different identity', explanation: '', tags: [] },
+      replacedAtUrl.record.revision,
+    );
+    await app.saveRecord(
+      other.id,
+      { note: 'independent edit', explanation: '', tags: [] },
+      other.record.revision,
+    );
+    await enroll(app);
+    expect(await app.getGistSyncStatus()).toMatchObject({
+      state: 'failed',
+      error: 'gist-sync-identity',
+    });
+    expect(
+      (await app.snapshot()).projects
+        .filter(({ repository }) => repository.url === url)
+        .map(({ repository, record }) => [repository.stableId, record.note]),
+    ).toEqual([['8', 'different identity']]);
+    const recovered = await source.restoreGistBackup(
+      target,
+      password,
+      false,
+      'use-import',
+    );
+    expect(
+      recovered.document.projects.map(({ repository, record }) => [
+        repository.stableId,
+        record.note,
+      ]),
+    ).toEqual([
+      ['7', ''],
+      ['9', 'independent edit'],
+    ]);
   });
 
   it('persists project tombstones even when the platform reobserves the deleted record before syncing', async () => {
     const cloud = cloudFixture();
-    const repository = {
-      url,
-      owner: 'owner',
-      name: 'project',
-      stableId: '7',
-      platformDescription: null,
-      topics: null,
-      updatedAt: null,
-      starredAt: null,
-    };
-    const adapter = {
-      supportsStarredRepositories: true,
-      async authenticate() {
-        return { platformUserId: '815', login: 'alice' };
-      },
-      async starredPage() {
-        return { repositories: [repository], nextCursor: null };
-      },
-    };
-    const credentials = new Map<string, string>();
-    const { app: a } = await cloud.device(true, {
-      adapters: { github: adapter, gitee: adapter },
-      credentials: {
-        async get(id) {
-          return credentials.get(id) ?? null;
-        },
-        async set(id, token) {
-          credentials.set(id, token);
-        },
-        async remove(id) {
-          credentials.delete(id);
-        },
-      },
-    });
+    const { app: a } = await deviceWithPlatformAccount(cloud);
     const account = await a.connectAccount('github', 'platform-token');
     const accountScopes: BackupScopeSelection[] = [
       { kind: 'platform-account', platform: 'github', accountId: account.id },
@@ -595,6 +755,21 @@ describe('encrypted Gist automatic sync', () => {
   });
 });
 
+async function expectPatch(
+  reached: Promise<void>,
+  run: Promise<unknown>,
+  app: App,
+) {
+  await Promise.race([
+    reached,
+    run.then(async () => {
+      throw new Error(
+        `Sync settled before PATCH: ${JSON.stringify(await app.getGistSyncStatus())}`,
+      );
+    }),
+  ]);
+}
+
 async function enroll(...apps: App[]) {
   for (const app of apps) {
     await app.configureGistSync(target, scopes, true);
@@ -612,4 +787,43 @@ async function expectRecord(
   );
   expect(project?.record).toMatchObject(fields);
   return project;
+}
+
+async function deviceWithPlatformAccount(
+  cloud: ReturnType<typeof cloudFixture>,
+) {
+  const repository = {
+    url,
+    owner: 'owner',
+    name: 'project',
+    stableId: '7',
+    platformDescription: null,
+    topics: null,
+    updatedAt: null,
+    starredAt: null,
+  };
+  const adapter = {
+    supportsStarredRepositories: true,
+    async authenticate() {
+      return { platformUserId: '815', login: 'alice' };
+    },
+    async starredPage() {
+      return { repositories: [repository], nextCursor: null };
+    },
+  };
+  const credentials = new Map<string, string>();
+  return cloud.device(true, {
+    adapters: { github: adapter, gitee: adapter },
+    credentials: {
+      async get(id) {
+        return credentials.get(id) ?? null;
+      },
+      async set(id, token) {
+        credentials.set(id, token);
+      },
+      async remove(id) {
+        credentials.delete(id);
+      },
+    },
+  });
 }

@@ -17,6 +17,8 @@ function FieldComparison({
   busy: boolean;
 }) {
   const { t } = useUI();
+  const fieldLabel =
+    t[conflict.field === 'present' ? 'gistSyncRecord' : conflict.field];
   const [selected, setSelected] = useState('');
   const scope =
     conflict.scope.kind === 'unclaimed' ? t.unclaimed : conflict.scope.login;
@@ -27,12 +29,12 @@ function FieldComparison({
   );
   return (
     <section className="sm-backup-preview sm-sync-comparison">
-      <h2>{t[conflict.field]}</h2>
+      <h2>{fieldLabel}</h2>
       <p>
         {conflict.repositoryUrl} · {scope}
       </p>
       <fieldset className="sm-backup-scopes" disabled={busy}>
-        <legend>{t[conflict.field]}</legend>
+        <legend>{fieldLabel}</legend>
         {versions.map(({ id, value, deleted }) => (
           <label className="sm-sync-version" key={id}>
             <input
@@ -48,11 +50,13 @@ function FieldComparison({
                   : t.gistSyncRemoteVersion}
               </strong>
               <span className="sm-sync-version-value">
-                {deleted
-                  ? t.gistSyncEmptyVersion
-                  : Array.isArray(value)
-                    ? value.join(', ')
-                    : value}
+                {typeof value === 'boolean'
+                  ? t[value ? 'gistSyncKeepRecord' : 'gistSyncRemoveRecord']
+                  : deleted
+                    ? t.gistSyncEmptyVersion
+                    : Array.isArray(value)
+                      ? value.join(', ')
+                      : value}
               </span>
             </span>
           </label>

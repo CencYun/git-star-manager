@@ -23,7 +23,7 @@ import { ApplicationError, recordFieldsSchema, validated } from './validation';
 
 export const syncFields = ['note', 'explanation', 'tags'] as const;
 const registers = ['present', ...syncFields] as const;
-type Field = (typeof registers)[number];
+type Field = GistSyncField;
 export type SyncValues = RecordFields & { present: boolean };
 const deviceSchema = z.uuid();
 const idSchema = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -132,6 +132,26 @@ export function indexSyncProjects(projects: SyncProject[]) {
       ? ([...stable][0] ?? projectSyncKey(project))
       : projectSyncKey(project);
   };
+}
+
+export function ambiguousSyncKeys(
+  projects: SyncProject[],
+  key: (project: SyncProject) => string,
+): Set<string> {
+  const idsByUrl = new Map<string, Set<string>>();
+  for (const project of projects) {
+    for (const url of aliases(project)) {
+      const scopedUrl = JSON.stringify([scopeKey(project), url]);
+      const ids = idsByUrl.get(scopedUrl) ?? new Set<string>();
+      ids.add(key(project));
+      idsByUrl.set(scopedUrl, ids);
+    }
+  }
+  return new Set(
+    [...idsByUrl.values()]
+      .filter((ids) => ids.size > 1)
+      .flatMap((ids) => [...ids]),
+  );
 }
 
 export async function readSyncCloud(
@@ -428,7 +448,7 @@ export function resolveField(
 }
 
 export function cloudValues(head: SyncHeads, local?: SyncValues): SyncValues {
-  function value<K extends GistSyncField>(field: K): SyncValues[K] {
+  function value<K extends keyof RecordFields>(field: K): SyncValues[K] {
     const versions = head.fields[field];
     if (
       local &&
@@ -442,10 +462,12 @@ export function cloudValues(head: SyncHeads, local?: SyncValues): SyncValues {
     );
   }
   return {
-    // Only an explicit re-add after observing a removal may resurrect a record.
+    // During a removal conflict each device retains its own view until a choice.
     present:
-      head.fields.present.some((version) => version.value) &&
-      !head.fields.present.some((version) => !version.value),
+      local && head.fields.present.some(({ value }) => value === local.present)
+        ? local.present
+        : head.fields.present.length > 0 &&
+          head.fields.present.every(({ value }) => value),
     note: value('note'),
     explanation: value('explanation'),
     tags: value('tags'),
@@ -506,8 +528,15 @@ export function syncConflicts(
   head: SyncHeads,
   local?: SyncValues,
 ): GistSyncConflict[] {
-  if (!cloudValues(head).present) return [];
-  return syncFields.flatMap((field) => {
+  const presence = head.fields.present;
+  const presenceConflict =
+    presence.some(({ value }) => value) && presence.some(({ value }) => !value);
+  const fields: readonly GistSyncField[] = presenceConflict
+    ? ['present']
+    : cloudValues(head).present
+      ? syncFields
+      : [];
+  return fields.flatMap((field) => {
     const options = head.fields[field];
     if (
       !options.some((version) =>
@@ -552,9 +581,9 @@ export function restoreSyncDocument(
   let syncConflictCount = 0;
   for (const [key, head] of merged) {
     const values = cloudValues(head);
-    if (!values.present) continue;
-    const conflicts = syncConflicts(key, head);
-    syncConflictCount += conflicts.length;
+    syncConflictCount += syncConflicts(key, head).length;
+    if (!values.present && !head.fields.present.some(({ value }) => value))
+      continue;
     const { note, explanation, tags } = values;
     projects.push({
       ...head.project,

@@ -233,7 +233,9 @@ export function createGistBackupService(
   ) {
     if (!isGistId(id)) throw new ApplicationError('invalid');
     const gist = parseGist(
-      await json(await request(token, `/gists/${id}`, { signal })),
+      await json(
+        await request(token, `/gists/${id}`, { signal, cache: 'no-store' }),
+      ),
     );
     if (gist.id !== id) throw new ApplicationError('invalid-response');
     requireOwner(gist, identity);

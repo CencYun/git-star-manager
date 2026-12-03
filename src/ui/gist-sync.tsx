@@ -4,6 +4,7 @@ import type {
   GistSummary,
   GistSyncStatus,
 } from '../application/types';
+import { backupScopeSelectionKey } from '../application/backup';
 import { applicationClient } from '../runtime/client';
 import { errorKey, type TranslationKey } from './i18n';
 import { Button, Notice } from './primitives';
@@ -48,10 +49,10 @@ export function GistSyncSummary() {
 }
 
 function sameRange(a: BackupScopeSelection[], b: BackupScopeSelection[]) {
-  const keys = new Set(a.map((scope) => JSON.stringify(scope)));
+  const keys = new Set(a.map(backupScopeSelectionKey));
   return (
     keys.size === b.length &&
-    b.every((scope) => keys.has(JSON.stringify(scope)))
+    b.every((scope) => keys.has(backupScopeSelectionKey(scope)))
   );
 }
 
