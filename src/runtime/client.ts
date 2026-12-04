@@ -9,18 +9,12 @@ import type {
 import type {
   AppSnapshot,
   PageContext,
-  Platform,
   Preferences,
   StarManagementApplication,
   SyncScheduleInput,
 } from '../application/types';
-import { CHANGED, PAGE_CONTEXT, request } from './messages';
+import { CHANGED, PAGE_CONTEXT, platformApiOrigins, request } from './messages';
 import { createAiChatClient } from './ai-chat-client';
-
-const apiOrigins: Record<Platform, string> = {
-  github: 'https://api.github.com/*',
-  gitee: 'https://gitee.com/*',
-};
 
 const extension = typeof chrome !== 'undefined' && Boolean(chrome.runtime?.id);
 const aiSurface =
@@ -276,7 +270,7 @@ export const applicationClient: ApplicationClient = {
   },
   async connectAccount(platform, token) {
     const permission = extension
-      ? chrome.permissions.request({ origins: [apiOrigins[platform]] })
+      ? chrome.permissions.request({ origins: [platformApiOrigins[platform]] })
       : Promise.resolve(false);
     if (!(await permission)) throw new Error('permission');
     const account = extension
@@ -291,7 +285,9 @@ export const applicationClient: ApplicationClient = {
     const account = snapshot?.accounts.find((item) => item.id === accountId);
     if (!account) throw new Error('invalid');
     const permission = extension
-      ? chrome.permissions.request({ origins: [apiOrigins[account.platform]] })
+      ? chrome.permissions.request({
+          origins: [platformApiOrigins[account.platform]],
+        })
       : Promise.resolve(false);
     if (!(await permission)) throw new Error('permission');
     if (extension) await request({ type: 'sync-account', accountId });

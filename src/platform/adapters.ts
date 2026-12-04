@@ -3,8 +3,13 @@ import type {
   PlatformAdapter,
   PlatformIdentity,
   PlatformRepository,
+  PlatformSearchRepository,
+  PlatformSearchResult,
 } from '../application/platform-sync';
-import { PlatformAdapterError } from '../application/platform-sync';
+import {
+  maxDiscoveryResults,
+  PlatformAdapterError,
+} from '../application/platform-sync';
 
 function object(value: unknown): Record<string, unknown> {
   if (value === null || typeof value !== 'object' || Array.isArray(value))
@@ -101,8 +106,17 @@ async function requestJson(
   url: string,
   headers: HeadersInit,
   signal?: AbortSignal,
+  repositorySearch = false,
 ): Promise<{ response: Response; body: unknown }> {
-  const response = await requestResponse(fetcher, url, headers, signal);
+  const response = await requestResponse(
+    fetcher,
+    url,
+    headers,
+    signal,
+    repositorySearch,
+  );
+  if (repositorySearch && response.status === 404)
+    throw new PlatformAdapterError('unsupported');
   try {
     const body: unknown = await response.json();
     if (signal?.aborted) throw new PlatformAdapterError('cancelled');
@@ -165,6 +179,101 @@ function githubRepository(value: unknown): PlatformRepository {
   };
 }
 
+function optionalText(value: unknown, max: number): string | null {
+  return typeof value === 'string' && value.trim() ? value.slice(0, max) : null;
+}
+
+function searchMetadata(
+  description: unknown,
+  stars: unknown,
+  language: unknown,
+  license: unknown,
+) {
+  return {
+    platformDescription: optionalText(description, 4000),
+    stars:
+      typeof stars === 'number' && Number.isSafeInteger(stars) && stars >= 0
+        ? stars
+        : null,
+    language: optionalText(language, 100),
+    license: optionalText(license, 100),
+  };
+}
+
+function searchRows(
+  rows: unknown,
+  incomplete: boolean,
+  repository: (row: Record<string, unknown>) => PlatformSearchRepository,
+): PlatformSearchResult {
+  if (!Array.isArray(rows) || rows.length > maxDiscoveryResults)
+    throw new PlatformAdapterError('invalid-response');
+  const repositories = rows.flatMap((row) => {
+    try {
+      return [repository(object(row))];
+    } catch (error) {
+      if (!(error instanceof PlatformAdapterError)) throw error;
+      return [];
+    }
+  });
+  if (rows.length && !repositories.length)
+    throw new PlatformAdapterError('invalid-response');
+  return {
+    repositories,
+    incomplete: incomplete || rows.length !== repositories.length,
+  };
+}
+
+function githubSearchRepository(
+  row: Record<string, unknown>,
+): PlatformSearchRepository {
+  if (
+    row.private !== false ||
+    (row.visibility !== undefined && row.visibility !== 'public')
+  )
+    throw new PlatformAdapterError('invalid-response');
+  const license =
+    row.license && typeof row.license === 'object' && 'spdx_id' in row.license
+      ? row.license.spdx_id
+      : null;
+  return {
+    stableId: identifier(row.id),
+    url: requiredString(row.html_url, /^https:\/\//),
+    owner: requiredString(object(row.owner).login, /^[a-z\d][a-z\d-]{0,38}$/i),
+    name: requiredString(row.name, /^(?!\.{1,2}$)[a-z\d_.-]{1,100}$/i),
+    displayName: optionalText(row.name, 100),
+    topics: Array.isArray(row.topics)
+      ? row.topics.filter((topic): topic is string => typeof topic === 'string')
+      : null,
+    updatedAt: optionalDate(row.updated_at),
+    ...searchMetadata(
+      row.description,
+      row.stargazers_count,
+      row.language,
+      license === 'NOASSERTION' ? null : license,
+    ),
+  };
+}
+
+function giteeSearchRepository(
+  row: Record<string, unknown>,
+): PlatformSearchRepository {
+  return {
+    stableId: identifier(row.id),
+    url: requiredString(row.url, /^https:\/\//),
+    owner: requiredString(row.owner, /^[a-z\d][a-z\d_.-]{0,99}$/i),
+    name: requiredString(row.path, /^(?!\.{1,2}$)[a-z\d_.-]{1,100}$/i),
+    displayName: optionalText(row.name, 100),
+    topics: null,
+    updatedAt: null,
+    ...searchMetadata(
+      row.description,
+      row.stars,
+      Array.isArray(row.languages) ? row.languages[0] : null,
+      row.license,
+    ),
+  };
+}
+
 function pageNumber(cursor: string): number {
   if (!/^[1-9]\d*$/.test(cursor) || !Number.isSafeInteger(Number(cursor)))
     throw new PlatformAdapterError('invalid-response');
@@ -209,7 +318,30 @@ function githubNextCursor(response: Response, cursor: string): string | null {
 function githubAdapter(fetcher: typeof fetch): PlatformAdapter {
   return {
     supportsStarredRepositories: true,
-    async authenticate(token) {
+    async searchRepositories(query, signal) {
+      const url = new URL('https://api.github.com/search/repositories');
+      url.searchParams.set('q', `${query} is:public`);
+      url.searchParams.set('per_page', String(maxDiscoveryResults));
+      const { body } = await requestJson(
+        fetcher,
+        url.href,
+        {
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2026-03-10',
+        },
+        signal,
+        true,
+      );
+      const search = object(body);
+      if (typeof search.incomplete_results !== 'boolean')
+        throw new PlatformAdapterError('invalid-response');
+      return searchRows(
+        search.items,
+        search.incomplete_results,
+        githubSearchRepository,
+      );
+    },
+    async authenticate(token, signal) {
       const { body } = await requestJson(
         fetcher,
         'https://api.github.com/user',
@@ -218,6 +350,7 @@ function githubAdapter(fetcher: typeof fetch): PlatformAdapter {
           Authorization: `Bearer ${token}`,
           'X-GitHub-Api-Version': '2026-03-10',
         },
+        signal,
       );
       return githubIdentity(body);
     },
@@ -306,12 +439,31 @@ function giteeAdapter(fetcher: typeof fetch): PlatformAdapter {
   return {
     // Gitee retired both repository Star-list endpoints on 2025-07-03.
     supportsStarredRepositories: false,
-    async authenticate(token) {
+    async searchRepositories(query, signal) {
+      const url = new URL('https://gitee.com/api/v5/search/repos');
+      url.searchParams.set('q', query);
+      url.searchParams.set('size', String(maxDiscoveryResults));
+      const { body } = await requestJson(
+        fetcher,
+        url.href,
+        { Accept: 'application/json' },
+        signal,
+        true,
+      );
+      const search = object(body);
+      return searchRows(search.data, false, giteeSearchRepository);
+    },
+    async authenticate(token, signal) {
       const url = new URL('https://gitee.com/api/v5/user');
       url.searchParams.set('access_token', token);
-      const { body } = await requestJson(fetcher, url.href, {
-        Accept: 'application/json',
-      });
+      const { body } = await requestJson(
+        fetcher,
+        url.href,
+        {
+          Accept: 'application/json',
+        },
+        signal,
+      );
       return giteeIdentity(body);
     },
     async starredPage() {

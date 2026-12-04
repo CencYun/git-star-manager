@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 import { recordFieldsSchema } from '../application/validation';
+import { discoveryModelFields } from '../application/discovery';
 import { aiBatchFields } from '../application/ai-batch-types';
 import type {
   AiSendInput,
@@ -20,25 +21,43 @@ import { useUI } from './provider';
 import { projectScopeLabel } from './recent-projects';
 
 const recordFieldNames = recordFieldsSchema.keyof().options;
-type Action = AiSendInput['action'];
+export type AiActionDraft =
+  | Exclude<AiSendInput['action'], { kind: 'discover' }>
+  | { kind: 'discover'; platform: 'github' | 'gitee' | '' };
 export type AiDecision = Omit<AiSuggestionInput, 'conversationId' | 'turnId'>;
 const modeLabels = {
   text: 'aiModeText',
   search: 'aiModeSearch',
+  discover: 'aiModeDiscover',
   batch: 'aiModeBatch',
   view: 'aiModeView',
   suggest: 'aiModeSuggest',
   sync: 'aiModeSync',
   open: 'aiModeOpen',
 } as const satisfies Record<
-  NonNullable<Action>['kind'] | 'text',
+  NonNullable<AiActionDraft>['kind'] | 'text',
   TranslationKey
 >;
 
-function newAction(mode: string): Action {
+const discoveryFieldLabels = {
+  path: 'searchFieldPath',
+  name: 'searchFieldName',
+  description: 'searchFieldPlatformDescription',
+  topics: 'metadataTopics',
+  language: 'candidateRepoLanguage',
+  license: 'candidateLicense',
+  popularity: 'candidateStars',
+} as const satisfies Record<
+  (typeof discoveryModelFields)[number],
+  TranslationKey
+>;
+
+function newAction(mode: string): AiActionDraft {
   switch (mode) {
     case 'search':
       return { kind: 'search' };
+    case 'discover':
+      return { kind: 'discover', platform: '' };
     case 'batch':
       return { kind: 'batch', fields: ['explanation'] };
     case 'sync':
@@ -56,9 +75,9 @@ export function AiActionPicker({
   onChange,
   disabled,
 }: {
-  action: Action;
+  action: AiActionDraft;
   targets: AiTargets | null;
-  onChange(action: Action): void;
+  onChange(action: AiActionDraft): void;
   disabled: boolean;
 }) {
   const { t } = useUI();
@@ -82,6 +101,35 @@ export function AiActionPicker({
           ))}
         </select>
       </div>
+      {action?.kind === 'discover' && (
+        <div className="sm-field">
+          <label htmlFor="ai-discovery-platform">{t.candidateSource}</label>
+          <select
+            id="ai-discovery-platform"
+            disabled={disabled}
+            value={action.platform}
+            onChange={(event) => {
+              const platform = event.target.value;
+              if (
+                platform === '' ||
+                platform === 'github' ||
+                platform === 'gitee'
+              )
+                onChange({ kind: 'discover', platform });
+            }}
+          >
+            <option value="">{t.candidateChooseSource}</option>
+            <option value="github">{t.github}</option>
+            <option value="gitee">{t.gitee}</option>
+          </select>
+          <p className="sm-help">
+            <strong>{t.aiFieldsSent}</strong> ·{' '}
+            {discoveryModelFields
+              .map((field) => t[discoveryFieldLabels[field]])
+              .join(', ')}
+          </p>
+        </div>
+      )}
       {searches && (
         <>
           {targets?.accounts.length ? (
@@ -275,7 +323,7 @@ export function AiActionCard({
   onOpen,
   onDecision,
 }: {
-  action: Exclude<AiActionResult, { kind: 'batch' }>;
+  action: Exclude<AiActionResult, { kind: 'batch' | 'discover' }>;
   targets: AiTargets | null;
   disabled: boolean;
   onPick(projectId: string): void;

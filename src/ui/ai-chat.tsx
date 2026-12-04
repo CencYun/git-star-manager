@@ -5,13 +5,18 @@ import {
   type AiConversationSummary,
   type AiOutcome,
   type AiProfile,
-  type AiSendInput,
   type AiTarget,
   type AiTurn,
 } from '../application/ai-chat-types';
 import type { AiImage } from '../application/ai-image';
 import type { AiTargets } from '../application/ai-tools';
-import { AiActionCard, AiActionPicker, type AiDecision } from './ai-actions';
+import {
+  AiActionCard,
+  AiActionPicker,
+  type AiActionDraft,
+  type AiDecision,
+} from './ai-actions';
+import { DiscoveryCard } from './project-candidates';
 import { AiBatchCard } from './ai-batch';
 import { AiChatAttachment } from './ai-chat-attachment';
 import { AiImagePicker } from './ai-image-picker';
@@ -103,6 +108,13 @@ function Turn({
       )}
       {turn.action?.kind === 'batch' ? (
         <AiBatchCard id={turn.action.batchId} targets={targets} />
+      ) : turn.action?.kind === 'discover' ? (
+        <DiscoveryCard
+          action={turn.action}
+          conversationId={conversationId}
+          turnId={turn.id}
+          disabled={disabled}
+        />
       ) : (
         turn.action && (
           <AiActionCard
@@ -164,7 +176,11 @@ export function AiChatPage() {
     image: AiImage;
   } | null>(null);
   const messageInput = useRef<HTMLTextAreaElement>(null);
-  const [action, setAction] = useState<AiSendInput['action']>();
+  const [action, setAction] = useState<AiActionDraft>(() =>
+    new URLSearchParams(location.search).has('discover')
+      ? { kind: 'discover', platform: '' }
+      : undefined,
+  );
   const [targets, setTargets] = useState<AiTargets | null>(null);
   const [running, setRunning] = useState<{
     conversationId: string;
@@ -195,20 +211,22 @@ export function AiChatPage() {
   const hasTarget =
     !action ||
     action.kind === 'search' ||
-    (action.kind === 'batch'
-      ? action.fields.length > 0
-      : action.kind === 'sync'
-        ? targets?.accounts.some(
-            (account) =>
-              account.id === action.accountId &&
-              account.connected &&
-              account.starSyncAvailable,
-          )
-        : targets?.projects.some(
-            (project) =>
-              project.id === action.projectId &&
-              (action.kind !== 'open' || project.verified),
-          ));
+    (action.kind === 'discover'
+      ? Boolean(action.platform)
+      : action.kind === 'batch'
+        ? action.fields.length > 0
+        : action.kind === 'sync'
+          ? targets?.accounts.some(
+              (account) =>
+                account.id === action.accountId &&
+                account.connected &&
+                account.starSyncAvailable,
+            )
+          : targets?.projects.some(
+              (project) =>
+                project.id === action.projectId &&
+                (action.kind !== 'open' || project.verified),
+            ));
   const target =
     running?.target ??
     (otherRequestRunning ? conversation?.turns.at(-1)?.target : profile);
@@ -415,13 +433,18 @@ export function AiChatPage() {
       ))
     )
       return;
+    const requestedAction =
+      action?.kind === 'discover'
+        ? action.platform && { kind: action.kind, platform: action.platform }
+        : action;
+    if (requestedAction === '') return;
     const turnId = crypto.randomUUID();
     const conversationId = selected ?? turnId;
     setRunning({ conversationId, turnId, target: profile });
     setError(null);
     setOutcome(null);
     setActionNotice(null);
-    let result: AiOutcome;
+    let result: AiOutcome | undefined;
     try {
       result = await chat.send({
         conversationId: selected,
@@ -429,27 +452,18 @@ export function AiChatPage() {
         profileId: profile.id,
         profileRevision: profile.revision,
         message: draft,
-        action,
+        action: requestedAction,
         image: image ?? undefined,
         imageConsent: firstImage ? true : undefined,
       });
     } catch (cause) {
-      const status =
-        cause instanceof Error && cause.message === 'ai-interrupted'
-          ? 'interrupted'
-          : null;
-      result = status
-        ? { status }
-        : {
-            status: 'failed',
-            error:
-              cause instanceof Error && cause.message === 'conflict'
-                ? 'conflict'
-                : 'storage',
-          };
-      if (!status) setError(aiErrorKey(cause));
+      const code = cause instanceof Error ? cause.message : '';
+      if (code === 'ai-interrupted') result = { status: 'interrupted' };
+      else if (code === 'conflict')
+        result = { status: 'failed', error: 'conflict' };
+      else setError(aiErrorKey(cause));
     }
-    setOutcome(result);
+    setOutcome(result ?? null);
     try {
       const saved = await chat.conversation(conversationId);
       if (saved?.turns.some((turn) => turn.id === turnId)) {
@@ -465,7 +479,7 @@ export function AiChatPage() {
       }
       if (
         firstImage ||
-        (result.status === 'failed' && result.error === 'conflict')
+        (result?.status === 'failed' && result.error === 'conflict')
       )
         setProfiles(await chat.profiles());
       await refreshHistory();
@@ -531,6 +545,14 @@ export function AiChatPage() {
           >
             {t.aiVisualOpen}
           </Button>
+          <a
+            className="sm-button sm-button-secondary"
+            href="ai.html?candidates"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {t.candidateTitle}
+          </a>
         </div>
         {error && <Notice danger>{t[error]}</Notice>}
         {actionNotice && <Notice>{t[actionNotice]}</Notice>}
@@ -793,9 +815,11 @@ export function AiChatPage() {
                         ? t.aiImageChatHelp
                         : action?.kind === 'batch'
                           ? t.aiBatchComposeHelp
-                          : action
-                            ? t.aiActionContextHelp
-                            : t.aiContextHelp}
+                          : action?.kind === 'discover'
+                            ? t.candidateComposeHelp
+                            : action
+                              ? t.aiActionContextHelp
+                              : t.aiContextHelp}
                     </p>
                     <div className="sm-button-row">
                       <Button
@@ -812,7 +836,11 @@ export function AiChatPage() {
                           !draft.trim()
                         }
                       >
-                        {action?.kind === 'batch' ? t.aiBatchPlan : t.aiSend}
+                        {action?.kind === 'batch'
+                          ? t.aiBatchPlan
+                          : action?.kind === 'discover'
+                            ? t.candidateSearch
+                            : t.aiSend}
                       </Button>
                       {(running || otherRequestRunning) && (
                         <Button onClick={cancel}>{t.aiCancelRequest}</Button>

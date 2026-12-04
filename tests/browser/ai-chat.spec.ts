@@ -1308,3 +1308,330 @@ test('generates, previews, saves, exports, deletes and cancels Images cards thro
     await close();
   }
 });
+
+test('discovers on GitHub and Gitee, saves candidates, and transfers only after a manual fixture Star and confirmation', async ({
+  context,
+  extensionId,
+}) => {
+  test.setTimeout(30_000);
+  const githubPath = '/fixture-tools/portable-cli';
+  const githubUrl = `https://github.com${githubPath}`;
+  const githubRepo = {
+    id: 401,
+    name: 'portable-cli',
+    owner: { login: 'fixture-tools' },
+    html_url: githubUrl,
+    private: false,
+    description: 'Official GitHub portable CLI description',
+    stargazers_count: 27,
+  };
+  const giteeRepo = {
+    id: 401,
+    name: 'Chinese Portable CLI',
+    owner: 'fixture-tools',
+    path: 'gitee-cli',
+    url: 'https://gitee.com/fixture-tools/gitee-cli',
+    description: 'Official Gitee CLI description',
+  };
+  let starred = false;
+  const platformRequests: string[] = [];
+  const model = createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const request = JSON.parse(Buffer.concat(chunks).toString()) as {
+      tools: { function: { name: string } }[];
+    };
+    const name = request.tools[0]?.function.name;
+    const args =
+      name === 'search_repositories'
+        ? { query: 'portable cli' }
+        : {
+            recommendations: [{ ref: 1, reason: 'description' }],
+          };
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              content: 'Unverified prose should stay hidden',
+              tool_calls: [
+                {
+                  type: 'function',
+                  id: 'discovery-fixture',
+                  function: { name, arguments: JSON.stringify(args) },
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    );
+  });
+  await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
+  try {
+    const address = model.address();
+    if (!address || typeof address === 'string')
+      throw new Error('Missing model port');
+    const modelHost = `http://127.0.0.1:${address.port}`;
+    await grantHost(context, extensionId, `${modelHost}/*`);
+    await grantHost(context, extensionId, 'https://api.github.com/*');
+    await grantHost(context, extensionId, 'https://gitee.com/*');
+
+    await context.route('https://api.github.com/**', async (route) => {
+      const { pathname, searchParams } = new URL(route.request().url());
+      const method = route.request().method();
+      platformRequests.push(`${method} ${pathname}`);
+      expect(method).toBe('GET');
+      if (pathname === '/user') {
+        await route.fulfill({ json: { id: 111, login: 'discovery-account' } });
+      } else if (pathname === '/user/starred') {
+        await route.fulfill({ json: starred ? [{ repo: githubRepo }] : [] });
+      } else if (pathname === '/search/repositories') {
+        expect(searchParams.get('q')).toBe('portable cli is:public');
+        await route.fulfill({
+          json: { items: [githubRepo], incomplete_results: false },
+        });
+      } else if (pathname === '/repositories/401') {
+        await route.fulfill({ json: githubRepo });
+      } else if (pathname === `/user/starred${githubPath}`) {
+        await route.fulfill({ status: starred ? 204 : 404 });
+      } else {
+        await route.abort();
+      }
+    });
+    await context.route('https://gitee.com/api/v5/**', async (route) => {
+      const { pathname, searchParams } = new URL(route.request().url());
+      const method = route.request().method();
+      platformRequests.push(`${method} ${pathname}`);
+      expect(method).toBe('GET');
+      if (pathname === '/api/v5/search/repos') {
+        expect(searchParams.get('q')).toBe('portable cli');
+        await route.fulfill({ json: { data: [giteeRepo], total_count: 1 } });
+      } else {
+        await route.abort();
+      }
+    });
+    await context.route(`${githubUrl}*`, async (route) => {
+      if (new URL(route.request().url()).searchParams.has('fixture-star'))
+        starred = true;
+      await route.fulfill({
+        contentType: 'text/html',
+        body: `<main><h1>Portable CLI</h1><form method="get"><button name="fixture-star" value="1">${starred ? 'Starred' : 'Star'}</button></form></main>`,
+      });
+    });
+
+    const manager = await context.newPage();
+    await manager.goto(`chrome-extension://${extensionId}/manager.html`);
+    await manager.getByLabel(/语言|Language/).selectOption('en');
+    const token = manager.locator('#token-github');
+    await token.fill('fixture-discovery-token');
+    await manager
+      .locator('form')
+      .filter({ has: token })
+      .getByRole('button', { name: 'Connect account', exact: true })
+      .click();
+    await expect
+      .poll(
+        async () =>
+          (await rpc(manager, { type: 'snapshot' })).accounts[0]?.connected,
+      )
+      .toBe(true);
+    await manager.getByRole('link', { name: 'AI chat', exact: true }).click();
+    await createProfile(
+      manager,
+      `${modelHost}/v1/chat/completions`,
+      'openai-chat',
+      'Discovery fixture',
+    );
+    await manager
+      .getByRole('combobox', { name: 'Active AI profile' })
+      .selectOption({ label: 'Discovery fixture' });
+    await manager
+      .getByRole('combobox', { name: 'Chat action' })
+      .selectOption('discover');
+    const message = manager.getByRole('textbox', {
+      name: 'Message',
+      exact: true,
+    });
+    const find = manager.getByRole('button', { name: 'Find candidates' });
+    await message.fill('Find a portable command line tool on GitHub.');
+    await expect(find).toBeDisabled();
+    await manager.getByLabel('Official search source').selectOption('github');
+    await find.click();
+    const github = manager
+      .getByRole('region', { name: 'Candidate discovery results' })
+      .filter({ hasText: 'Official GitHub portable CLI description' });
+    await expect(github).toContainText('Platform Stars 27');
+    await expect(github).toContainText('AI recommendation reason');
+    await expect(
+      github.getByRole('link', { name: /fixture-tools\/portable-cli/ }),
+    ).toHaveAttribute('href', githubUrl);
+    await github.getByRole('button', { name: 'Save candidate' }).click();
+    await expect(github.getByRole('status')).toHaveText(
+      'Candidate saved locally',
+    );
+
+    await message.fill('Find a portable command line tool on Gitee.');
+    await manager.getByLabel('Official search source').selectOption('gitee');
+    await find.click();
+    const gitee = manager
+      .getByRole('region', { name: 'Candidate discovery results' })
+      .filter({ hasText: 'Official Gitee CLI description' });
+    await expect(gitee).toContainText(giteeRepo.url);
+    await expect(
+      gitee.getByRole('link', { name: /Chinese Portable CLI/ }),
+    ).toBeVisible();
+    await expect(gitee).not.toContainText('Platform Stars');
+    await gitee.getByRole('button', { name: 'Save candidate' }).click();
+    await expect(gitee.getByRole('status')).toHaveText(
+      'Candidate saved locally',
+    );
+    await expect(
+      manager.getByText('Unverified prose should stay hidden'),
+    ).toHaveCount(0);
+
+    const candidateTab = context.waitForEvent('page');
+    await github.getByRole('link', { name: 'Saved candidates' }).click();
+    const candidatePage = await candidateTab;
+    await expect(
+      candidatePage.getByRole('heading', {
+        name: 'Saved candidates',
+        exact: true,
+      }),
+    ).toBeVisible();
+    const shortlist = candidatePage.getByRole('listitem', {
+      name: 'fixture-tools/portable-cli',
+    });
+    await shortlist.getByRole('button', { name: 'Edit candidate' }).click();
+    await shortlist
+      .getByRole('textbox', { name: 'Note', exact: true })
+      .fill('Try the offline mode');
+    await shortlist.getByLabel('Tags', { exact: true }).fill('CLI, offline');
+    await shortlist.getByRole('button', { name: 'Save record' }).click();
+    await expect(shortlist).toContainText('Try the offline mode');
+    await shortlist
+      .getByLabel('Platform account')
+      .selectOption({ label: 'GitHub · discovery-account' });
+    const preview = shortlist.getByRole('button', { name: /I starred it/ });
+    await preview.click();
+    await expect(shortlist.getByRole('alert')).toContainText(
+      'Star could not be confirmed',
+    );
+
+    const repositoryTab = context.waitForEvent('page');
+    await shortlist
+      .getByRole('link', { name: /fixture-tools\/portable-cli/ })
+      .click();
+    const repositoryPage = await repositoryTab;
+    await repositoryPage
+      .getByRole('button', { name: 'Star', exact: true })
+      .click();
+    await expect(
+      repositoryPage.getByRole('button', { name: 'Starred' }),
+    ).toBeVisible();
+    await repositoryPage.close();
+    await preview.click();
+    const previewFields = shortlist.getByRole('region', {
+      name: 'Transfer preview',
+    });
+    await expect(previewFields).toContainText('Try the offline mode');
+    await expect(previewFields).toContainText('GitHub · discovery-account');
+    await previewFields.getByRole('button', { name: 'Cancel' }).click();
+    await expect(shortlist).toBeVisible();
+    await preview.click();
+    await previewFields
+      .getByRole('button', { name: 'Confirm transfer' })
+      .click();
+    await expect(shortlist).toHaveCount(0);
+    const giteeCandidate = candidatePage.getByRole('listitem', {
+      name: 'fixture-tools/gitee-cli',
+    });
+    await expect(giteeCandidate).toContainText(
+      'The platform API does not support verifying',
+    );
+    await giteeCandidate
+      .getByRole('button', { name: 'Edit candidate' })
+      .click();
+    const note = giteeCandidate.getByRole('textbox', {
+      name: 'Note',
+      exact: true,
+    });
+    await note.fill('Draft from the first tab');
+    const otherTab = await context.newPage();
+    await otherTab.goto(`chrome-extension://${extensionId}/ai.html?candidates`);
+    const saved = (await rpc(otherTab, { type: 'ai-candidates' })).rows[0];
+    if (saved?.repository.platform !== 'gitee')
+      throw new Error('Missing saved Gitee candidate');
+    await rpc(otherTab, {
+      type: 'ai-candidate-edit',
+      input: {
+        id: saved.id,
+        revision: saved.revision,
+        note: 'Note saved in the other tab',
+        tags: [],
+      },
+    });
+    const refresh = candidatePage.getByRole('button', {
+      name: 'Refresh records',
+    });
+    await refresh.click();
+    const savedVersion = giteeCandidate.getByRole('region', {
+      name: 'Latest saved version',
+    });
+    await expect(savedVersion).toContainText('Note saved in the other tab');
+    await expect(note).toHaveValue('Draft from the first tab');
+    const saveRecord = giteeCandidate.getByRole('button', {
+      name: 'Save record',
+    });
+    await expect(saveRecord).toBeDisabled();
+    await savedVersion
+      .getByRole('button', { name: 'Keep my draft for next save' })
+      .click();
+    await saveRecord.click();
+    await expect(giteeCandidate).toContainText('Draft from the first tab');
+
+    await giteeCandidate
+      .getByRole('button', { name: 'Edit candidate' })
+      .click();
+    await note.fill('Draft to copy after removal');
+    const latest = (await rpc(otherTab, { type: 'ai-candidates' })).rows[0];
+    if (!latest) throw new Error('Missing edited candidate');
+    await rpc(otherTab, {
+      type: 'ai-candidate-remove',
+      input: [{ id: latest.id, revision: latest.revision }],
+    });
+    await refresh.click();
+    await expect(giteeCandidate.getByRole('alert')).toContainText(
+      'removed in another window',
+    );
+    await expect(note).toHaveValue('Draft to copy after removal');
+    await expect(saveRecord).toBeDisabled();
+    await giteeCandidate
+      .getByRole('button', { name: 'Cancel', exact: true })
+      .click();
+    await candidatePage
+      .getByRole('dialog')
+      .getByRole('button', { name: 'Continue' })
+      .click();
+    await expect(giteeCandidate).toHaveCount(0);
+    await otherTab.close();
+
+    await candidatePage
+      .getByRole('link', { name: 'Repository record' })
+      .click();
+    await expect(
+      candidatePage.getByRole('textbox', { name: 'Note', exact: true }),
+    ).toHaveValue('Try the offline mode');
+    expect(
+      platformRequests.filter(
+        (request) => request === `GET /user/starred${githubPath}`,
+      ),
+    ).toHaveLength(4);
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      model.close((error) => (error ? reject(error) : resolve())),
+    );
+  }
+});

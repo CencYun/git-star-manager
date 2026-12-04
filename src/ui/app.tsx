@@ -850,6 +850,14 @@ export function Manager() {
             <a className="sm-button sm-button-secondary" href="ai.html">
               {t.aiChatTitle}
             </a>
+            <a
+              className="sm-button sm-button-secondary"
+              href="ai.html?candidates"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {t.candidateTitle}
+            </a>
             <Button
               disabled={refreshing || !snapshot}
               onClick={() => void refreshList()}

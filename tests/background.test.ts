@@ -477,10 +477,12 @@ it('limits AI requests and local history to the dedicated top-level extension pa
     { ...ai, url: 'https://github.com/owner/repo' },
   ];
   for (const source of sources) {
-    expect(await background.rpc({ type: 'ai-conversations' }, source)).toEqual({
-      ok: false,
-      code: 'forbidden',
-    });
+    for (const type of ['ai-conversations', 'ai-candidates']) {
+      expect(await background.rpc({ type }, source)).toEqual({
+        ok: false,
+        code: 'forbidden',
+      });
+    }
   }
   expect(
     await background.rpc(
@@ -504,5 +506,18 @@ it('limits AI requests and local history to the dedicated top-level extension pa
   expect(await background.rpc({ type: 'ai-conversations' }, ai)).toEqual({
     ok: true,
     value: [],
+  });
+  expect(
+    await background.rpc(
+      { type: 'ai-candidates' },
+      { ...ai, url: `${ai.url}?candidates` },
+    ),
+  ).toEqual({
+    ok: true,
+    value: {
+      rows: [],
+      accounts: [],
+      verificationAvailable: { github: true, gitee: false },
+    },
   });
 });

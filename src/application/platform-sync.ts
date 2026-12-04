@@ -14,9 +14,31 @@ export interface StarredPage {
   nextCursor: string | null;
 }
 
+export const maxDiscoveryResults = 8;
+
+export interface PlatformSearchRepository extends Omit<
+  PlatformRepository,
+  'starredAt'
+> {
+  stableId: string;
+  displayName: string | null;
+  stars: number | null;
+  language: string | null;
+  license: string | null;
+}
+
+export interface PlatformSearchResult {
+  repositories: PlatformSearchRepository[];
+  incomplete: boolean;
+}
+
 export interface PlatformAdapter {
+  searchRepositories?(
+    query: string,
+    signal: AbortSignal,
+  ): Promise<PlatformSearchResult>;
   readonly supportsStarredRepositories: boolean;
-  authenticate(token: string): Promise<PlatformIdentity>;
+  authenticate(token: string, signal?: AbortSignal): Promise<PlatformIdentity>;
   starredPage(
     token: string,
     cursor: string,

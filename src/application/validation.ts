@@ -41,6 +41,16 @@ export class ApplicationError extends Error {
       | 'ai-timeout'
       | 'ai-incomplete'
       | 'ai-provider'
+      | 'discovery-search-unavailable'
+      | 'discovery-permission'
+      | 'discovery-rate-limited'
+      | 'discovery-invalid-response'
+      | 'discovery-network'
+      | 'candidate-identity-conflict'
+      | 'candidate-account'
+      | 'candidate-star-unsupported'
+      | 'candidate-star-unknown'
+      | 'candidate-not-starred'
       | 'not-found',
   ) {
     super(code);
@@ -206,4 +216,19 @@ export function normalizeRepositoryUrl(value: string) {
     owner,
     name,
   };
+}
+
+export function normalizePlatformRepositoryIdentity(
+  platform: Platform,
+  { url, owner, name }: { url: string; owner: string; name: string },
+) {
+  const normalized = normalizeRepositoryUrl(url);
+  const github = platform === 'github';
+  if (
+    normalized.platform !== platform ||
+    normalized.owner !== (github ? owner.toLowerCase() : owner) ||
+    normalized.name !== (github ? name.toLowerCase() : name)
+  )
+    throw new ApplicationError('invalid');
+  return normalized;
 }

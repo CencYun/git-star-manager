@@ -31,6 +31,10 @@ export const CHANNEL = 'star-manager';
 export const PAGE_CONTEXT = 'star-manager:page-context';
 export const PAGE_ACCESS = 'star-manager:page-access';
 export const CHANGED = 'star-manager:changed';
+export const platformApiOrigins: Record<Platform, string> = {
+  github: 'https://api.github.com/*',
+  gitee: 'https://gitee.com/*',
+};
 
 export type AppRequest =
   | AiRequest

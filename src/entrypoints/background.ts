@@ -40,6 +40,7 @@ import {
   CHANGED,
   PAGE_ACCESS,
   PAGE_CONTEXT,
+  platformApiOrigins,
 } from '../runtime/messages';
 import type { RpcResult } from '../runtime/messages';
 import { handleAiMessage, isAiMessage } from '../runtime/ai-messages';
@@ -398,10 +399,6 @@ const origins: Record<Platform, string> = {
   gitee: 'https://gitee.com/*',
 };
 
-const apiOrigins: Record<Platform, string> = {
-  github: 'https://api.github.com/*',
-  gitee: 'https://gitee.com/*',
-};
 const pageTabs = new Map<number, Platform>();
 
 async function pageEnabled(platform: Platform) {
@@ -636,6 +633,13 @@ async function handle(
     if (!aiPage) throw new ApplicationError('forbidden');
     const value = await handleAiMessage(raw, application.aiChat);
     if (
+      typeof raw === 'object' &&
+      raw !== null &&
+      'type' in raw &&
+      raw.type === 'ai-candidate-confirm'
+    )
+      notifyChanges();
+    else if (
       value &&
       typeof value === 'object' &&
       (('kind' in value &&
@@ -838,7 +842,7 @@ async function handle(
     case 'connect-account': {
       if (
         !(await chrome.permissions.contains({
-          origins: [apiOrigins[message.platform]],
+          origins: [platformApiOrigins[message.platform]],
         }))
       )
         throw new ApplicationError('forbidden');
@@ -856,7 +860,7 @@ async function handle(
       if (!account) throw new ApplicationError('invalid');
       if (
         !(await chrome.permissions.contains({
-          origins: [apiOrigins[account.platform]],
+          origins: [platformApiOrigins[account.platform]],
         }))
       )
         throw new ApplicationError('forbidden');

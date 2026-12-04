@@ -15,6 +15,17 @@ import {
   type AiOutcome,
   type AiProfile,
 } from '../application/ai-chat-types';
+import {
+  candidateConfirmationSchema,
+  candidateEditSchema,
+  candidatePromotionSchema,
+  candidateRemoveSchema,
+  candidateSaveSchema,
+  type CandidatePromotionPreview,
+  type CandidatePromotionResult,
+  type CandidateList,
+  type ProjectCandidate,
+} from '../application/candidates';
 import { aiImageSchema, type AiImage } from '../application/ai-image';
 import {
   aiVisualImageSchema,
@@ -39,6 +50,32 @@ const turnId = aiId;
 const aiMessageSchema = z.discriminatedUnion('type', [
   z.strictObject({ channel, type: z.literal('ai-profiles') }),
   z.strictObject({ channel, type: z.literal('ai-targets') }),
+  z.strictObject({ channel, type: z.literal('ai-candidates') }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-candidate-save'),
+    input: candidateSaveSchema,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-candidate-edit'),
+    input: candidateEditSchema,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-candidate-remove'),
+    input: candidateRemoveSchema,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-candidate-preview'),
+    input: candidatePromotionSchema,
+  }),
+  z.strictObject({
+    channel,
+    type: z.literal('ai-candidate-confirm'),
+    input: candidateConfirmationSchema,
+  }),
   z.strictObject({
     channel,
     type: z.literal('ai-verified-link'),
@@ -171,6 +208,12 @@ export interface AiResponseValues {
   'ai-review-batch': { batch: AiBatch; applied: number };
   'ai-profiles': AiProfile[];
   'ai-targets': AiTargets;
+  'ai-candidates': CandidateList;
+  'ai-candidate-save': ProjectCandidate;
+  'ai-candidate-edit': ProjectCandidate;
+  'ai-candidate-remove': null;
+  'ai-candidate-preview': CandidatePromotionPreview;
+  'ai-candidate-confirm': CandidatePromotionResult;
   'ai-verified-link': string;
   'ai-resolve-suggestion': AiSuggestion;
   'ai-save-profile': AiProfile;
@@ -216,6 +259,19 @@ export async function handleAiMessage(raw: unknown, chat: AiChat) {
       return chat.reviewBatch(message.input);
     case 'ai-targets':
       return chat.targets();
+    case 'ai-candidates':
+      return chat.candidates.list();
+    case 'ai-candidate-save':
+      return chat.saveCandidate(message.input);
+    case 'ai-candidate-edit':
+      return chat.candidates.edit(message.input);
+    case 'ai-candidate-remove':
+      await chat.candidates.remove(message.input);
+      return null;
+    case 'ai-candidate-preview':
+      return chat.candidates.preview(message.input);
+    case 'ai-candidate-confirm':
+      return chat.candidates.confirm(message.input);
     case 'ai-verified-link':
       return chat.verifiedLink(message.projectId);
     case 'ai-resolve-suggestion':

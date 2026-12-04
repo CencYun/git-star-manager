@@ -13,6 +13,7 @@ import { errorKey, type TranslationKey } from './i18n';
 import { Button, Notice, RepositoryLink } from './primitives';
 import { useUI } from './provider';
 import { useConfirmation } from './confirmation';
+import { NoteField, parseTags, TagsField } from './personal-fields';
 
 export interface EditorHandle {
   canLeave(): Promise<boolean>;
@@ -182,7 +183,7 @@ export const ProjectEditor = forwardRef<
           {
             note: draft.note,
             explanation: draft.explanation,
-            tags: draft.tags.split(/[,，\n]/u),
+            tags: parseTags(draft.tags),
           },
           base.revision,
         );
@@ -511,25 +512,15 @@ export const ProjectEditor = forwardRef<
           {!compact && <p className="sm-help">{t.personalDescription}</p>}
         </div>
         <fieldset disabled={!!busy || claiming} className="sm-fields">
-          <div className="sm-field">
-            <label htmlFor={`${id}-note`}>
-              {t.note}{' '}
-              <span className="sm-help" aria-hidden="true">
-                {draft.note.length}/2000
-              </span>
-            </label>
-            <textarea
-              id={`${id}-note`}
-              maxLength={2000}
-              rows={compact ? 2 : 3}
-              placeholder={t.notePlaceholder}
-              value={draft.note}
-              onChange={(event) => {
-                setDraft({ ...draft, note: event.target.value });
-                setSaved(false);
-              }}
-            />
-          </div>
+          <NoteField
+            id={`${id}-note`}
+            compact={compact}
+            value={draft.note}
+            onChange={(note) => {
+              setDraft({ ...draft, note });
+              setSaved(false);
+            }}
+          />
           <div className="sm-field">
             <label htmlFor={`${id}-explanation`}>
               {t.explanation}{' '}
@@ -549,23 +540,14 @@ export const ProjectEditor = forwardRef<
               }}
             />
           </div>
-          <div className="sm-field">
-            <label htmlFor={`${id}-tags`}>{t.tags}</label>
-            <textarea
-              id={`${id}-tags`}
-              rows={2}
-              placeholder={t.tagsPlaceholder}
-              value={draft.tags}
-              aria-describedby={`${id}-tags-help`}
-              onChange={(event) => {
-                setDraft({ ...draft, tags: event.target.value });
-                setSaved(false);
-              }}
-            />
-            <p id={`${id}-tags-help`} className="sm-help">
-              {t.tagsHelp}
-            </p>
-          </div>
+          <TagsField
+            id={`${id}-tags`}
+            value={draft.tags}
+            onChange={(tags) => {
+              setDraft({ ...draft, tags });
+              setSaved(false);
+            }}
+          />
         </fieldset>
 
         {conflict && (

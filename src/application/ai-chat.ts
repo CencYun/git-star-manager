@@ -30,6 +30,8 @@ import {
   aiSuggestionInputSchema,
   applyChanges,
   batchSearchTool,
+  discoveryRecommendationsTool,
+  discoverySearchTool,
   previewRecord,
   projectContext,
   projectRef,
@@ -68,6 +70,22 @@ import {
   type StoredAiImage,
 } from './ai-visual-types';
 import { result } from './idb-request';
+import {
+  candidateStore,
+  candidateSaveSchema,
+  saveDiscoveredCandidate,
+  withCandidateMatches,
+  type CandidateManagement,
+} from './candidates';
+import {
+  discoveryModelRepository,
+  discoveryQuerySchema,
+  recommendationEvidence,
+  recommendationsSchema,
+  searchDiscovery,
+} from './discovery';
+import type { PlatformAdapter } from './platform-sync';
+import type { Platform } from './types';
 import { localSearchConditionsSchema } from './local-search';
 import { ApplicationError, validated } from './validation';
 
@@ -242,7 +260,9 @@ export function createAiChat(
   transaction: AiTransaction,
   nowIso: () => string,
   projects: AiProjectAccess,
+  candidates: CandidateManagement,
   dependencies?: AiDependencies,
+  adapters?: Record<Platform, PlatformAdapter>,
 ): AiChat & { stop(): Promise<void> } {
   const active = new Map<string, ActiveTurn>();
   const activeImages = new Map<
@@ -594,6 +614,15 @@ export function createAiChat(
       )
         throw new ApplicationError('unconfirmed');
       assertNoCredentials(messages, secrets);
+      if (requested?.kind === 'discover') {
+        messages.splice(0, messages.length, {
+          role: 'user',
+          content: JSON.stringify({
+            platform: requested.platform,
+            request: input.message,
+          }),
+        });
+      }
       if (
         project &&
         (requested?.kind === 'view' || requested?.kind === 'suggest')
@@ -644,6 +673,7 @@ export function createAiChat(
         {
           search: searchTool,
           batch: batchSearchTool,
+          discover: discoverySearchTool,
           suggest: suggestionTool,
           open: openTool,
           sync: syncTool,
@@ -710,6 +740,66 @@ export function createAiChat(
             result: { ...search, projects: search.projects.map(projectRef) },
           };
         }
+      } else if (requested?.kind === 'discover') {
+        const { platform } = requested;
+        const { query } = toolInput(
+          call,
+          discoverySearchTool,
+          discoveryQuerySchema,
+        );
+        assertNoCredentials(query, secrets);
+        const { repositories, incomplete } = await searchDiscovery(
+          adapters?.[platform],
+          platform,
+          query,
+          signal,
+        );
+        signal.throwIfAborted();
+        const hits = [];
+        if (repositories.length) {
+          const data = repositories.map((repository, index) =>
+            discoveryModelRepository(repository, index + 1),
+          );
+          const recommendationContext = {
+            request: input.message,
+            platform,
+            verifiedRepositoryData: data,
+          };
+          assertNoCredentials(recommendationContext, secrets);
+          const recommendation = await provider.requestText(
+            target,
+            key,
+            [{ role: 'user', content: JSON.stringify(recommendationContext) }],
+            signal,
+            async () => {},
+            discoveryRecommendationsTool,
+          );
+          signal.throwIfAborted();
+          const { recommendations } = toolInput(
+            recommendation,
+            discoveryRecommendationsTool,
+            recommendationsSchema,
+          );
+          const seen = new Set<number>();
+          for (const { ref, reason } of recommendations) {
+            const repository = repositories[ref - 1];
+            if (
+              !repository ||
+              seen.has(ref) ||
+              recommendationEvidence(repository)[reason] === null
+            )
+              throw new ApplicationError('ai-tool-invalid');
+            seen.add(ref);
+            hits.push({ repository, reason });
+          }
+        }
+        action = {
+          kind: 'discover',
+          platform,
+          query,
+          incomplete,
+          projects: hits.map((hit) => ({ ...hit, matches: [] })),
+        };
       } else if (requested?.kind === 'suggest' && project) {
         const proposal = toolInput(
           call,
@@ -1236,14 +1326,62 @@ export function createAiChat(
     },
     async conversation(id) {
       validated(aiId, id);
-      return transaction([conversationStore], 'readwrite', async (tx) => {
-        const store = tx.objectStore(conversationStore);
-        const value = await result<StoredConversation | undefined>(
-          store.get(id),
-        );
-        if (value) await recover(store, value);
-        return value?.turns.length ? { id, turns: value.turns } : null;
-      });
+      const conversation = await transaction(
+        [conversationStore],
+        'readwrite',
+        async (tx) => {
+          const store = tx.objectStore(conversationStore);
+          const value = await result<StoredConversation | undefined>(
+            store.get(id),
+          );
+          if (value) await recover(store, value);
+          return value?.turns.length ? { id, turns: value.turns } : null;
+        },
+      );
+      if (
+        !conversation?.turns.some(
+          ({ action }) => action?.kind === 'discover' && action.projects.length,
+        )
+      )
+        return conversation;
+      const snapshot = await projects.snapshot();
+      return {
+        id,
+        turns: conversation.turns.map((turn) => {
+          const action = turn.action;
+          if (action?.kind !== 'discover') return turn;
+          return {
+            ...turn,
+            action: {
+              ...action,
+              projects: withCandidateMatches(
+                action.projects,
+                snapshot.projects,
+                snapshot.accounts,
+              ),
+            },
+          };
+        }),
+      };
+    },
+    candidates,
+    async saveCandidate(input) {
+      const selection = validated(candidateSaveSchema, input);
+      return transaction(
+        [conversationStore, candidateStore],
+        'readwrite',
+        async (tx) => {
+          const conversation = await result<StoredConversation | undefined>(
+            tx.objectStore(conversationStore).get(selection.conversationId),
+          );
+          const turn = conversation?.turns.find(
+            ({ id }) => id === selection.turnId,
+          );
+          if (turn?.status !== 'succeeded' || turn.action?.kind !== 'discover')
+            throw new ApplicationError('not-found');
+          return saveDiscoveredCandidate(tx, selection, turn.action.projects);
+        },
+      );
     },
     async send(raw) {
       const input = validated(aiSendInputSchema, raw);

@@ -1,5 +1,5 @@
 import { aiEndpoint, validateAiProfile } from '../application/ai-chat-types';
-import { request, type AppRequest } from './messages';
+import { platformApiOrigins, request, type AppRequest } from './messages';
 import type { ApplicationClient } from '../application/client';
 
 export function createAiChatClient(
@@ -47,7 +47,25 @@ export function createAiChatClient(
     conversations: () => call({ type: 'ai-conversations' }),
     conversation: (conversationId) =>
       call({ type: 'ai-conversation', conversationId }),
-    send: (input) => call({ type: 'ai-send', input }),
+    async send(input) {
+      if (extension && input.action?.kind === 'discover') {
+        const granted = await chrome.permissions
+          .request({ origins: [platformApiOrigins[input.action.platform]] })
+          .catch(() => false);
+        if (!granted) throw new Error('discovery-permission');
+      }
+      return call({ type: 'ai-send', input });
+    },
+    saveCandidate: (input) => call({ type: 'ai-candidate-save', input }),
+    candidates: {
+      list: () => call({ type: 'ai-candidates' }),
+      edit: (input) => call({ type: 'ai-candidate-edit', input }),
+      async remove(input) {
+        await call({ type: 'ai-candidate-remove', input });
+      },
+      preview: (input) => call({ type: 'ai-candidate-preview', input }),
+      confirm: (input) => call({ type: 'ai-candidate-confirm', input }),
+    },
     visualCardFields: (projectId) =>
       call({ type: 'ai-visual-fields', projectId }),
     detachedVisualCards: () => call({ type: 'ai-detached-cards' }),

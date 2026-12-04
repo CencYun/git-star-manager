@@ -9,6 +9,19 @@ import {
 import { aiStores, createAiChat, type AiDependencies } from './ai-chat';
 import { aiBatchStore } from './ai-batch';
 import {
+  candidateConfirmationSchema,
+  candidatePromotionPlan,
+  candidatePromotionSchema,
+  candidatePreviewStore,
+  candidateStore,
+  candidateViews,
+  createCandidateEdits,
+  getCandidate,
+  type CandidateConfirmation,
+  type CandidatePromotion,
+  type StoredCandidatePreview,
+} from './candidates';
+import {
   aiMediaStore,
   visualCardKey,
   type StoredVisualCard,
@@ -58,6 +71,7 @@ import { PlatformAdapterError } from './platform-sync';
 import {
   ApplicationError,
   normalizeRepositoryUrl,
+  normalizePlatformRepositoryIdentity,
   observationSchema,
   preferencesSchema,
   recordFieldsSchema,
@@ -82,6 +96,7 @@ interface StoredProject {
   availability?: StarProject['availability'];
   lastCheckedAt?: string | null;
   syncGeneration?: number;
+  candidateStarCheck?: string;
 }
 interface StoredRepository extends Repository {
   aiContextRevision?: string;
@@ -162,7 +177,7 @@ async function loadSyncSchedule(tx: IDBTransaction): Promise<SyncSchedule> {
 
 function openDatabase(name: string): Promise<IDBDatabase> {
   return new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(name, 7);
+    const request = indexedDB.open(name, 8);
     request.onupgradeneeded = (event) => {
       const db = request.result;
       if (event.oldVersion === 0) {
@@ -182,6 +197,9 @@ function openDatabase(name: string): Promise<IDBDatabase> {
         db.createObjectStore(aiBatchStore, { keyPath: 'id' });
       if (event.oldVersion < 7)
         db.createObjectStore(aiMediaStore, { keyPath: 'id' });
+      if (event.oldVersion < 8)
+        for (const store of [candidateStore, candidatePreviewStore])
+          db.createObjectStore(store, { keyPath: 'id' });
       const tx = request.transaction;
       if (!tx) throw new ApplicationError('storage');
       const repositories = tx.objectStore('repositories');
@@ -589,12 +607,13 @@ function projectView(
     ...metadata
   } = repository;
   const { id: recordId, ...personal } = record;
-  const { syncGeneration, ...membership } = project;
+  const { syncGeneration, candidateStarCheck, ...membership } = project;
   void repositoryId;
   void scopeKey;
   void aiContextRevision;
   void recordId;
   void syncGeneration;
+  void candidateStarCheck;
   return {
     ...membership,
     availability: project.availability ?? 'unknown',
@@ -608,7 +627,7 @@ function projectView(
   };
 }
 
-async function loadBackupSnapshot(tx: IDBTransaction) {
+async function loadProjectSnapshot(tx: IDBTransaction) {
   const [storedProjects, repositories, records, accountList] =
     await Promise.all([
       result<StoredProject[]>(tx.objectStore('projects').getAll()),
@@ -666,7 +685,7 @@ async function readBackupSelection(
   tx: IDBTransaction,
   scopes: BackupScopeSelection[],
 ) {
-  const { projects, accountList } = await loadBackupSnapshot(tx);
+  const { projects, accountList } = await loadProjectSnapshot(tx);
   const accounts = new Map(accountList.map((account) => [account.id, account]));
   const selectedScopes = new Set(
     scopes.map((scope) => backupScopeIdentity(scope.platform, scope, accounts)),
@@ -1008,10 +1027,8 @@ export function createApplication(
     };
   }
 
-  async function saveSyncedRepository(
-    tx: IDBTransaction,
-    account: PlatformAccount,
-    generation: number,
+  function normalizeSyncedRepository(
+    platform: Platform,
     input: PlatformRepository,
   ) {
     if (
@@ -1023,18 +1040,11 @@ export function createApplication(
       throw new ApplicationError('invalid-response');
     let normalized: Pick<Repository, 'platform' | 'url' | 'owner' | 'name'>;
     try {
-      normalized = normalizeRepositoryUrl(input.url);
+      normalized = normalizePlatformRepositoryIdentity(platform, input);
     } catch {
       throw new ApplicationError('invalid-response');
     }
-    const owner =
-      account.platform === 'github' ? input.owner.toLowerCase() : input.owner;
-    const name =
-      account.platform === 'github' ? input.name.toLowerCase() : input.name;
     if (
-      normalized.platform !== account.platform ||
-      normalized.owner !== owner ||
-      normalized.name !== name ||
       (input.stableId !== null &&
         (typeof input.stableId !== 'string' ||
           !/^[1-9]\d{0,29}$/.test(input.stableId))) ||
@@ -1053,43 +1063,77 @@ export function createApplication(
     )
       throw new ApplicationError('invalid-response');
 
-    const scope: ProjectScope = {
-      kind: 'platform-account',
-      accountId: account.id,
-      login: account.login,
-    };
-    const scopeKey = scopeIdentity(scope);
+    return normalized;
+  }
+
+  function accountScope({ id, login }: PlatformAccount): ProjectScope {
+    return { kind: 'platform-account', accountId: id, login };
+  }
+
+  async function matchingSyncedRepository(
+    tx: IDBTransaction,
+    account: PlatformAccount,
+    stableId: string | null,
+    url: string,
+    requireUnambiguous = false,
+  ) {
+    const scopeKey = scopeIdentity(accountScope(account));
     const repositories = tx.objectStore('repositories');
     const [stableMatches, urlMatches] = await Promise.all([
-      input.stableId === null
+      stableId === null
         ? Promise.resolve([] as StoredRepository[])
         : result<StoredRepository[]>(
             repositories
               .index('scope-stable-id')
-              .getAll([account.platform, scopeKey, input.stableId]),
+              .getAll([account.platform, scopeKey, stableId]),
           ),
       result<StoredRepository[]>(
         repositories
           .index('scope-url')
-          .getAll([account.platform, scopeKey, normalized.url]),
+          .getAll([account.platform, scopeKey, url]),
       ),
     ]);
     if (stableMatches.length > 1) throw new ApplicationError('conflict');
     const stableMatch = stableMatches[0];
+    if (
+      requireUnambiguous &&
+      (urlMatches.length > 1 ||
+        urlMatches.some((match) =>
+          stableMatch ? match.id !== stableMatch.id : match.stableId !== null,
+        ))
+    )
+      throw new ApplicationError('candidate-identity-conflict');
     const compatibleUrls = urlMatches.filter(
       (repository) =>
-        repository.stableId === null ||
-        (input.stableId !== null && repository.stableId === input.stableId),
+        repository.stableId === null || repository.stableId === stableId,
     );
-    if (!stableMatch && input.stableId === null && compatibleUrls.length > 1)
+    if (!stableMatch && stableId === null && compatibleUrls.length > 1)
       throw new ApplicationError('conflict');
+    // URL reuse is not identity: retain both records for explicit matching.
     const urlMatch =
-      (urlMatches.length === 1 || input.stableId === null) &&
+      (urlMatches.length === 1 || stableId === null) &&
       compatibleUrls.length === 1
         ? compatibleUrls[0]
         : undefined;
-    // URL reuse is not identity: retain both records for explicit matching.
-    const previous = stableMatch ?? urlMatch;
+    return stableMatch ?? urlMatch;
+  }
+
+  async function saveSyncedRepository(
+    tx: IDBTransaction,
+    account: PlatformAccount,
+    generation: number | undefined,
+    input: PlatformRepository,
+  ) {
+    const normalized = normalizeSyncedRepository(account.platform, input);
+    const previous = await matchingSyncedRepository(
+      tx,
+      account,
+      input.stableId,
+      normalized.url,
+    );
+    const scope = accountScope(account);
+    const scopeKey = scopeIdentity(scope);
+    const repositories = tx.objectStore('repositories');
     const id = previous?.id ?? crypto.randomUUID();
     const existing = previous
       ? await result<StoredProject | undefined>(
@@ -1101,7 +1145,10 @@ export function createApplication(
       scope,
       starState: 'api-confirmed',
       starredAt: input.starredAt,
-      syncGeneration: generation,
+      syncGeneration: generation ?? existing?.syncGeneration,
+      ...(generation === undefined && {
+        candidateStarCheck: crypto.randomUUID(),
+      }),
       availability: 'available',
       lastCheckedAt: nowIso(),
     };
@@ -1131,6 +1178,216 @@ export function createApplication(
         updatedAt: nowIso(),
       } satisfies StoredRecord);
     return id;
+  }
+
+  const candidatePromotionStores = [
+    candidateStore,
+    candidatePreviewStore,
+    'accounts',
+    'syncs',
+    ...projectStores,
+  ];
+
+  async function candidateAccount(
+    tx: IDBTransaction,
+    id: string,
+    platform: Platform,
+  ) {
+    const account = await result<PlatformAccount | undefined>(
+      tx.objectStore('accounts').get(id),
+    );
+    if (!account?.connected || account.platform !== platform)
+      throw new ApplicationError('candidate-account');
+    const sync = await result<StoredSyncState | undefined>(
+      tx.objectStore('syncs').get(id),
+    );
+    if (!sync) throw new ApplicationError('storage');
+    return { account, sync };
+  }
+
+  async function verifyCandidateStar(input: CandidatePromotion) {
+    const evidence = await transaction(
+      [candidateStore, 'accounts', 'syncs'],
+      'readonly',
+      async (tx) => {
+        const candidate = await getCandidate(
+          tx.objectStore(candidateStore),
+          input.id,
+        );
+        const state = await candidateAccount(
+          tx,
+          input.accountId,
+          candidate.repository.platform,
+        );
+        return { candidate, ...state };
+      },
+    );
+    const { candidate, account } = evidence;
+    const adapter = dependencies.adapters?.[account.platform];
+    if (!adapter?.checkRepository)
+      throw new ApplicationError('candidate-star-unsupported');
+    let token: string | null | undefined;
+    try {
+      token = await dependencies.credentials?.get(account.id);
+    } catch {
+      throw new ApplicationError('storage');
+    }
+    if (typeof token !== 'string' || !token.trim() || token.length > 4096)
+      throw new ApplicationError('unauthorized');
+    const signal = AbortSignal.timeout(20_000);
+    try {
+      const identity = await adapter.authenticate(token, signal);
+      if (identity.platformUserId !== account.platformUserId)
+        throw new ApplicationError('candidate-account');
+      const checked = await adapter.checkRepository(
+        token,
+        candidate.repository,
+        signal,
+      );
+      if (checked.status === 'not-starred')
+        throw new ApplicationError('candidate-not-starred');
+      if (
+        checked.status !== 'starred' ||
+        checked.repository?.stableId !== candidate.repository.stableId
+      )
+        throw new ApplicationError('candidate-star-unknown');
+      const { url } = normalizeSyncedRepository(
+        account.platform,
+        checked.repository,
+      );
+      return { ...evidence, repository: checked.repository, url };
+    } catch (error) {
+      if (error instanceof ApplicationError) throw error;
+      if (error instanceof PlatformAdapterError && error.code === 'unsupported')
+        throw new ApplicationError('candidate-star-unsupported');
+      throw new ApplicationError(
+        error instanceof PlatformAdapterError && error.code !== 'cancelled'
+          ? error.code
+          : 'candidate-star-unknown',
+      );
+    }
+  }
+
+  async function candidatePlan(
+    tx: IDBTransaction,
+    evidence: Awaited<ReturnType<typeof verifyCandidateStar>>,
+  ) {
+    const candidate = await getCandidate(
+      tx.objectStore(candidateStore),
+      evidence.candidate.id,
+    );
+    const { account, sync } = await candidateAccount(
+      tx,
+      evidence.account.id,
+      candidate.repository.platform,
+    );
+    if (
+      candidate.revision !== evidence.candidate.revision ||
+      sync.generation !== evidence.sync.generation ||
+      account.platformUserId !== evidence.account.platformUserId
+    )
+      throw new ApplicationError('conflict');
+    const match = await matchingSyncedRepository(
+      tx,
+      account,
+      candidate.repository.stableId,
+      evidence.url,
+      true,
+    );
+    const existing = match ? await loadProject(tx, match.id) : undefined;
+    const plan = candidatePromotionPlan(
+      candidate,
+      account,
+      evidence.url,
+      existing,
+    );
+    return { account, sync, existing, plan };
+  }
+
+  async function previewCandidatePromotion(raw: CandidatePromotion) {
+    const input = validated(candidatePromotionSchema, raw);
+    const evidence = await verifyCandidateStar(input);
+    return transaction(
+      candidatePromotionStores,
+      'readwrite',
+      async (tx) => {
+        const { account, plan } = await candidatePlan(tx, evidence);
+        const confirmation = { id: input.id, previewId: crypto.randomUUID() };
+        const candidateRevision = evidence.candidate.revision;
+        await result(
+          tx.objectStore(candidatePreviewStore).put({
+            ...confirmation,
+            accountId: account.id,
+            login: plan.login,
+            candidateRevision,
+            repositoryUrl: plan.repositoryUrl,
+            existing: plan.existing,
+          } satisfies StoredCandidatePreview),
+        );
+        return { ...plan, confirmation, candidateRevision };
+      },
+      false,
+    );
+  }
+
+  async function loadCandidatePreview(
+    tx: IDBTransaction,
+    confirmation: CandidateConfirmation,
+  ) {
+    const stored = await result<StoredCandidatePreview | undefined>(
+      tx.objectStore(candidatePreviewStore).get(confirmation.id),
+    );
+    if (stored?.previewId !== confirmation.previewId)
+      throw new ApplicationError('conflict');
+    return stored;
+  }
+
+  async function confirmCandidatePromotion(raw: CandidateConfirmation) {
+    const confirmation = validated(candidateConfirmationSchema, raw);
+    const receipt = await transaction(
+      [candidatePreviewStore],
+      'readonly',
+      (tx) => loadCandidatePreview(tx, confirmation),
+    );
+    const evidence = await verifyCandidateStar({
+      id: receipt.id,
+      accountId: receipt.accountId,
+    });
+    return transaction(candidatePromotionStores, 'readwrite', async (tx) => {
+      const stored = await loadCandidatePreview(tx, confirmation);
+      const { account, sync, existing, plan } = await candidatePlan(
+        tx,
+        evidence,
+      );
+      if (
+        stored.candidateRevision !== evidence.candidate.revision ||
+        stored.login !== plan.login ||
+        stored.repositoryUrl !== plan.repositoryUrl ||
+        stored.existing?.projectId !== plan.existing?.projectId ||
+        stored.existing?.revision !== plan.existing?.revision
+      )
+        throw new ApplicationError('conflict');
+      const projectId = await saveSyncedRepository(tx, account, undefined, {
+        ...evidence.repository,
+        starredAt: evidence.repository.starredAt ?? existing?.starredAt ?? null,
+      });
+      // Reconciliation may already have taken its snapshot of missing repositories.
+      if (sync.reconciling)
+        await result(
+          tx
+            .objectStore('syncs')
+            .put({ ...sync, reconciliationIncomplete: true }),
+        );
+      if (!existing && (plan.after.note || plan.after.tags.length))
+        await writeRecord(tx, await loadProject(tx, projectId), {
+          ...plan.after,
+          explanation: '',
+        });
+      if (!plan.candidateKept)
+        await result(tx.objectStore(candidateStore).delete(receipt.id));
+      await result(tx.objectStore(candidatePreviewStore).delete(receipt.id));
+      return { projectId, candidateKept: plan.candidateKept };
+    });
   }
 
   async function connectAccount(
@@ -1511,7 +1768,11 @@ export function createApplication(
                       view.repository.url,
                     ]),
                 );
-                return { project: view, ambiguousUrl: sameUrl.length > 1 };
+                return {
+                  project: view,
+                  ambiguousUrl: sameUrl.length > 1,
+                  candidateStarCheck: project.candidateStarCheck,
+                };
               }),
           );
         },
@@ -1523,7 +1784,7 @@ export function createApplication(
           ({ project, ambiguousUrl }) =>
             ambiguousUrl || project.repository.stableId === null,
         );
-      for (const { project, ambiguousUrl } of missing) {
+      for (const { project, ambiguousUrl, candidateStarCheck } of missing) {
         if (!adapter.checkRepository) break;
         if (ambiguousUrl || project.repository.stableId === null) {
           incomplete = true;
@@ -1562,7 +1823,11 @@ export function createApplication(
             const stored = await result<StoredProject | undefined>(
               tx.objectStore('projects').get(project.id),
             );
-            if (stored) {
+            if (
+              stored &&
+              stored.syncGeneration !== current.generation &&
+              stored.candidateStarCheck === candidateStarCheck
+            ) {
               if (checked.repository) {
                 const id = await saveSyncedRepository(
                   tx,
@@ -1597,7 +1862,8 @@ export function createApplication(
             }
             const next = {
               ...current,
-              reconciliationIncomplete: incomplete,
+              reconciliationIncomplete:
+                incomplete || current.reconciliationIncomplete === true,
               leaseUntil: leaseUntil(),
             };
             await result(tx.objectStore('syncs').put(next));
@@ -1610,14 +1876,18 @@ export function createApplication(
         'readwrite',
         async (tx) => {
           const current = await currentRun(tx);
+          const fullListIncomplete =
+            incomplete || current.reconciliationIncomplete === true;
           const next: StoredSyncState = {
             ...current,
             status: 'complete',
             reconciling: false,
             leaseOwner: null,
             leaseUntil: null,
-            lastSuccessfulAt: incomplete ? current.lastSuccessfulAt : nowIso(),
-            incomplete,
+            lastSuccessfulAt: fullListIncomplete
+              ? current.lastSuccessfulAt
+              : nowIso(),
+            incomplete: fullListIncomplete,
           };
           await result(tx.objectStore('syncs').put(next));
           return next;
@@ -2195,7 +2465,36 @@ export function createApplication(
       loadProject: loadProjectContext,
       writeRecord,
     },
+    {
+      ...createCandidateEdits(transaction),
+      preview: previewCandidatePromotion,
+      confirm: confirmCandidatePromotion,
+      list: () =>
+        transaction(
+          [...projectStores, 'accounts', candidateStore],
+          'readonly',
+          async (tx) => {
+            const { projects, accountList } = await loadProjectSnapshot(tx);
+            return {
+              rows: await candidateViews(tx, projects, accountList),
+              accounts: accountList.map(
+                ({ id, platform, login, connected }) => ({
+                  id,
+                  platform,
+                  login,
+                  connected,
+                }),
+              ),
+              verificationAvailable: {
+                github: Boolean(dependencies.adapters?.github.checkRepository),
+                gitee: Boolean(dependencies.adapters?.gitee.checkRepository),
+              },
+            };
+          },
+        ),
+    },
     dependencies.ai,
+    dependencies.adapters,
   );
   const app: StarManagementApplication = {
     aiChat,
@@ -2317,7 +2616,7 @@ export function createApplication(
         [...projectStores, 'accounts'],
         'readonly',
         async (tx) => {
-          const { projects, accountList } = await loadBackupSnapshot(tx);
+          const { projects, accountList } = await loadProjectSnapshot(tx);
           return backupPlan(document, projects, accountList, mergeStrategy)
             .preview;
         },
@@ -2331,7 +2630,7 @@ export function createApplication(
         [...projectStores, 'accounts'],
         'readwrite',
         async (tx) => {
-          const { projects, accountList } = await loadBackupSnapshot(tx);
+          const { projects, accountList } = await loadProjectSnapshot(tx);
           const plan = backupPlan(
             document,
             projects,

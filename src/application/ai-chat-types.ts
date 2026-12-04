@@ -124,6 +124,10 @@ export interface AiConversationSummary {
 }
 
 export interface AiChat {
+  candidates: import('./candidates').CandidateManagement;
+  saveCandidate(
+    input: import('./candidates').CandidateSave,
+  ): Promise<import('./candidates').ProjectCandidate>;
   profiles(): Promise<AiProfile[]>;
   saveProfile(input: AiProfileInput): Promise<AiProfile>;
   deleteProfile(id: string, revision: number): Promise<void>;
