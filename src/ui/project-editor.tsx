@@ -58,12 +58,12 @@ export const ProjectEditor = forwardRef<
   EditorHandle,
   {
     project: StarProject;
-    compact?: boolean;
+    mode?: 'manager' | 'editor' | 'popup';
     parentOrigin?: 'https://github.com' | 'https://gitee.com';
     onClaimed?: (id: string) => void;
   }
 >(function ProjectEditor(
-  { project, compact = false, parentOrigin, onClaimed },
+  { project, mode = 'manager', parentOrigin, onClaimed },
   ref,
 ) {
   const { snapshot, t, preferences } = useUI();
@@ -315,6 +315,40 @@ export const ProjectEditor = forwardRef<
         ? t.availabilityNormal
         : t.availabilityUnknown;
 
+  const compact = mode !== 'manager';
+  const quick = mode === 'popup';
+  const additionalFields = (
+    <>
+      <div className="sm-field">
+        <label htmlFor={`${id}-explanation`}>
+          {t.explanation}{' '}
+          <span className="sm-help" aria-hidden="true">
+            {draft.explanation.length}/20000
+          </span>
+        </label>
+        <textarea
+          id={`${id}-explanation`}
+          maxLength={20000}
+          rows={compact ? 3 : 5}
+          placeholder={t.explanationPlaceholder}
+          value={draft.explanation}
+          onChange={(event) => {
+            setDraft({ ...draft, explanation: event.target.value });
+            setSaved(false);
+          }}
+        />
+      </div>
+      <TagsField
+        id={`${id}-tags`}
+        value={draft.tags}
+        onChange={(tags) => {
+          setDraft({ ...draft, tags });
+          setSaved(false);
+        }}
+      />
+    </>
+  );
+
   return (
     <article
       className={`sm-project-editor ${compact ? 'sm-editor-compact' : ''}`}
@@ -326,44 +360,56 @@ export const ProjectEditor = forwardRef<
             url={project.repository.url}
           >{`${project.repository.owner}/${project.repository.name}`}</RepositoryLink>
         </h2>
-        <div className="sm-badges">
-          <span className="sm-badge">{t[project.repository.platform]}</span>
-          <span className="sm-badge">{scope}</span>
-          <span className="sm-badge">
-            {project.starState === 'api-confirmed'
-              ? t.apiConfirmed
-              : t.apiPending}
-          </span>
-        </div>
-        <p className="sm-status-line">
-          {project.starState === 'page-confirmed'
-            ? t.pageConfirmed
-            : project.starState === 'not-starred'
-              ? t.starCancelled
-              : project.starState === 'api-confirmed'
-                ? t.apiConfirmed
-                : t.unverified}
-        </p>
-        <div className="sm-help" role="status" aria-label={t.repositoryStatus}>
-          <p>{availability}</p>
-          {sync?.status === 'error' && <p>{t.accountSyncError}</p>}
-          {sync?.status === 'syncing' &&
-            !(Date.parse(sync.leaseUntil ?? '') > Date.now()) && (
-              <p>{t.syncRecoverable}</p>
-            )}
-          {project.lastCheckedAt && (
-            <p>
-              {t.metadataLastChecked}:{' '}
-              <time dateTime={project.lastCheckedAt}>
-                {formatMetadataDate(project.lastCheckedAt)}
-              </time>
+        {quick ? (
+          <p className="sm-help">
+            {t[project.repository.platform]} &middot; {scope}
+          </p>
+        ) : (
+          <>
+            <div className="sm-badges">
+              <span className="sm-badge">{t[project.repository.platform]}</span>
+              <span className="sm-badge">{scope}</span>
+              <span className="sm-badge">
+                {project.starState === 'api-confirmed'
+                  ? t.apiConfirmed
+                  : t.apiPending}
+              </span>
+            </div>
+            <p className="sm-status-line">
+              {project.starState === 'page-confirmed'
+                ? t.pageConfirmed
+                : project.starState === 'not-starred'
+                  ? t.starCancelled
+                  : project.starState === 'api-confirmed'
+                    ? t.apiConfirmed
+                    : t.unverified}
             </p>
-          )}
-        </div>
-        <p className="sm-help">
-          {scopeHelp}{' '}
-          {project.starState === 'api-confirmed' ? '' : t.apiDescription}
-        </p>
+            <div
+              className="sm-help"
+              role="status"
+              aria-label={t.repositoryStatus}
+            >
+              <p>{availability}</p>
+              {sync?.status === 'error' && <p>{t.accountSyncError}</p>}
+              {sync?.status === 'syncing' &&
+                !(Date.parse(sync.leaseUntil ?? '') > Date.now()) && (
+                  <p>{t.syncRecoverable}</p>
+                )}
+              {project.lastCheckedAt && (
+                <p>
+                  {t.metadataLastChecked}:{' '}
+                  <time dateTime={project.lastCheckedAt}>
+                    {formatMetadataDate(project.lastCheckedAt)}
+                  </time>
+                </p>
+              )}
+            </div>
+            <p className="sm-help">
+              {scopeHelp}{' '}
+              {project.starState === 'api-confirmed' ? '' : t.apiDescription}
+            </p>
+          </>
+        )}
       </section>
       {!compact &&
         (project.scope.kind !== 'platform-account' ||
@@ -432,73 +478,75 @@ export const ProjectEditor = forwardRef<
           </section>
         )}
 
-      <section
-        className="sm-platform-description"
-        aria-labelledby={`${id}-platform`}
-      >
-        <h3 id={`${id}-platform`}>{t.platformDescription}</h3>
-        <p>{project.repository.platformDescription || t.noDescription}</p>
-        <dl className="sm-repository-facts">
-          <div>
-            <dt>{t.metadataUrl}</dt>
-            <dd>
-              <RepositoryLink url={project.repository.url}>
-                {project.repository.url}
-              </RepositoryLink>
-            </dd>
-          </div>
-          {!!project.repository.previousUrls?.length && (
+      {!quick && (
+        <section
+          className="sm-platform-description"
+          aria-labelledby={`${id}-platform`}
+        >
+          <h3 id={`${id}-platform`}>{t.platformDescription}</h3>
+          <p>{project.repository.platformDescription || t.noDescription}</p>
+          <dl className="sm-repository-facts">
             <div>
-              <dt>{t.metadataPreviousUrls}</dt>
+              <dt>{t.metadataUrl}</dt>
               <dd>
-                <ul className="sm-url-history">
-                  {project.repository.previousUrls.map((url) => (
-                    <li key={url}>
-                      <RepositoryLink url={url}>{url}</RepositoryLink>
-                    </li>
-                  ))}
-                </ul>
+                <RepositoryLink url={project.repository.url}>
+                  {project.repository.url}
+                </RepositoryLink>
               </dd>
             </div>
-          )}
-          <div>
-            <dt>{t.metadataStableId}</dt>
-            <dd>{project.repository.stableId ?? t.unknownValue}</dd>
-          </div>
-          <div>
-            <dt>{t.metadataTopics}</dt>
-            <dd>
-              {project.repository.topics === null
-                ? t.unknownValue
-                : project.repository.topics.join(', ') || t.noTopics}
-            </dd>
-          </div>
-          <div>
-            <dt>{t.metadataStarredAt}</dt>
-            <dd>
-              {project.starredAt ? (
-                <time dateTime={project.starredAt}>
-                  {formatMetadataDate(project.starredAt)}
-                </time>
-              ) : (
-                t.unknownValue
-              )}
-            </dd>
-          </div>
-          <div>
-            <dt>{t.metadataUpdatedAt}</dt>
-            <dd>
-              {project.repository.updatedAt ? (
-                <time dateTime={project.repository.updatedAt}>
-                  {formatMetadataDate(project.repository.updatedAt)}
-                </time>
-              ) : (
-                t.unknownValue
-              )}
-            </dd>
-          </div>
-        </dl>
-      </section>
+            {!!project.repository.previousUrls?.length && (
+              <div>
+                <dt>{t.metadataPreviousUrls}</dt>
+                <dd>
+                  <ul className="sm-url-history">
+                    {project.repository.previousUrls.map((url) => (
+                      <li key={url}>
+                        <RepositoryLink url={url}>{url}</RepositoryLink>
+                      </li>
+                    ))}
+                  </ul>
+                </dd>
+              </div>
+            )}
+            <div>
+              <dt>{t.metadataStableId}</dt>
+              <dd>{project.repository.stableId ?? t.unknownValue}</dd>
+            </div>
+            <div>
+              <dt>{t.metadataTopics}</dt>
+              <dd>
+                {project.repository.topics === null
+                  ? t.unknownValue
+                  : project.repository.topics.join(', ') || t.noTopics}
+              </dd>
+            </div>
+            <div>
+              <dt>{t.metadataStarredAt}</dt>
+              <dd>
+                {project.starredAt ? (
+                  <time dateTime={project.starredAt}>
+                    {formatMetadataDate(project.starredAt)}
+                  </time>
+                ) : (
+                  t.unknownValue
+                )}
+              </dd>
+            </div>
+            <div>
+              <dt>{t.metadataUpdatedAt}</dt>
+              <dd>
+                {project.repository.updatedAt ? (
+                  <time dateTime={project.repository.updatedAt}>
+                    {formatMetadataDate(project.repository.updatedAt)}
+                  </time>
+                ) : (
+                  t.unknownValue
+                )}
+              </dd>
+            </div>
+          </dl>
+        </section>
+      )}
 
       <form
         className="sm-record-form"
@@ -507,10 +555,12 @@ export const ProjectEditor = forwardRef<
           if (!busy && dirty && !conflict) void persist('save');
         }}
       >
-        <div>
-          <h3>{t.personalHeading}</h3>
-          {!compact && <p className="sm-help">{t.personalDescription}</p>}
-        </div>
+        {!quick && (
+          <div>
+            <h3>{t.personalHeading}</h3>
+            {!compact && <p className="sm-help">{t.personalDescription}</p>}
+          </div>
+        )}
         <fieldset disabled={!!busy || claiming} className="sm-fields">
           <NoteField
             id={`${id}-note`}
@@ -521,33 +571,14 @@ export const ProjectEditor = forwardRef<
               setSaved(false);
             }}
           />
-          <div className="sm-field">
-            <label htmlFor={`${id}-explanation`}>
-              {t.explanation}{' '}
-              <span className="sm-help" aria-hidden="true">
-                {draft.explanation.length}/20000
-              </span>
-            </label>
-            <textarea
-              id={`${id}-explanation`}
-              maxLength={20000}
-              rows={compact ? 3 : 5}
-              placeholder={t.explanationPlaceholder}
-              value={draft.explanation}
-              onChange={(event) => {
-                setDraft({ ...draft, explanation: event.target.value });
-                setSaved(false);
-              }}
-            />
-          </div>
-          <TagsField
-            id={`${id}-tags`}
-            value={draft.tags}
-            onChange={(tags) => {
-              setDraft({ ...draft, tags });
-              setSaved(false);
-            }}
-          />
+          {quick ? (
+            <details className="sm-popup-extra-fields">
+              <summary>{t.extraRecordFields}</summary>
+              {additionalFields}
+            </details>
+          ) : (
+            additionalFields
+          )}
         </fieldset>
 
         {conflict && (

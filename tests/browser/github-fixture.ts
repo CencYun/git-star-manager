@@ -10,10 +10,15 @@ export function githubFixture({
     <meta name="user-login" content="smoke-user">
     <meta name="description" content="Description supplied by the platform">
     <title>smoke/example · GitHub</title>
+    <style>
+      [data-testid="repo-header-actions"] { display: flex; align-items: center; gap: 8px; list-style: none; }
+      #native-star-action > div { display: flex; }
+    </style>
   </head><body>
     <main><h1>smoke/example</h1>
-      <ul data-testid="repo-header-actions"><li><div>
+      <ul data-testid="repo-header-actions"><li id="native-star-action"><div>
         <button id="native-star" type="button" data-testid="star-button" aria-label="${starred ? 'Unstar' : 'Star'} smoke/example">${starred ? 'Starred' : 'Star'}</button>
+        <button id="native-star-list" type="button" aria-label="Add to list">&#9662;</button>
       </div></li></ul>
       <p id="native-status">${starred ? 'Starred' : 'Not starred'}</p>
     </main>

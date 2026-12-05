@@ -424,7 +424,11 @@ export function LocalSearchControls({
             placeholder={t.searchPlaceholder}
             onChange={(event) => state.setDraftText(event.target.value)}
           />
-          <Button type="submit" variant="primary" disabled={state.loading}>
+          <Button
+            type="submit"
+            variant={mode === 'popup' ? 'secondary' : 'primary'}
+            disabled={state.loading}
+          >
             {t.search}
           </Button>
         </div>
@@ -614,9 +618,10 @@ export function LocalSearchControls({
           </>
         )}
       </form>
-      {mode === 'popup' && <p className="sm-help">{t.searchScope}</p>}
-      <LocalSearchSummary state={state} snapshot={snapshot} />
-      {onOpenFullResults && (
+      {(mode === 'manager' || state.query.text || state.error) && (
+        <LocalSearchSummary state={state} snapshot={snapshot} />
+      )}
+      {onOpenFullResults && state.result?.query.text && (
         <Button
           className="sm-search-open-full"
           disabled={state.loading || !state.result}

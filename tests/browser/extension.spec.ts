@@ -28,8 +28,32 @@ test('built extension: confirmed page entry, shared editors, persistence, offlin
   await expect(
     github.getByRole('button', { name: 'Unstar smoke/example', exact: true }),
   ).toBeVisible();
-  await github.getByRole('button', { name: /note/i }).click();
+  const noteButton = github.getByRole('button', {
+    name: 'Edit repository note',
+    exact: true,
+  });
+  await expect(
+    github
+      .locator('#native-star-action + [data-star-manager-entry]')
+      .getByRole('button', { name: 'Edit repository note', exact: true }),
+  ).toBeVisible();
+  const starBox = await github.locator('#native-star-action').boundingBox();
+  const noteBox = await noteButton.boundingBox();
+  if (!starBox || !noteBox) throw new Error('Missing repository actions');
+  expect(noteBox.x).toBeGreaterThanOrEqual(starBox.x + starBox.width);
+  expect(noteBox.y).toBeLessThan(starBox.y + starBox.height);
+  expect(noteBox.y + noteBox.height).toBeGreaterThan(starBox.y);
+  await noteButton.click();
   const editor = github.frameLocator('iframe');
+  await expect(
+    editor.getByRole('textbox', { name: 'Note', exact: true }),
+  ).toBeVisible();
+  const close = { name: 'Close editor', exact: true };
+  const openManager = { name: 'Open manager', exact: true };
+  const editorHeader = editor.getByRole('banner');
+  await expect(github.getByRole('button', close)).toHaveCount(0);
+  await expect(editorHeader.getByRole('button', close)).toBeVisible();
+  await expect(editorHeader.getByRole('button', openManager)).toBeInViewport();
   await editor
     .getByRole('textbox', { name: 'Note', exact: true })
     .fill('Read the implementation');
@@ -45,11 +69,15 @@ test('built extension: confirmed page entry, shared editors, persistence, offlin
   await expect(
     editor.getByText('Saved locally', { exact: true }),
   ).toBeVisible();
-  await github
-    .getByRole('button', { name: 'Close editor', exact: true })
-    .click();
+  const openedManager = context.waitForEvent('page');
+  await editorHeader.getByRole('button', openManager).click();
+  const opened = await openedManager;
+  await expect(opened).toHaveURL(/manager\.html\?project=/);
+  await opened.close();
+  await editorHeader.getByRole('button', close).click();
   await expect(github.getByRole('dialog')).toHaveCount(0);
-  await github.getByRole('button', { name: /note/i }).click();
+  await expect(noteButton).toBeFocused();
+  await noteButton.click();
   await expect(
     editor.getByRole('textbox', { name: 'Note', exact: true }),
   ).toHaveValue('Read the implementation');
@@ -60,9 +88,30 @@ test('built extension: confirmed page entry, shared editors, persistence, offlin
   // A popup opened as a test tab must inspect the actual active GitHub tab, not itself.
   await github.bringToFront();
   await popup.reload();
+  const popupNote = popup.getByRole('textbox', { name: 'Note', exact: true });
+  await expect(popupNote).toHaveValue('Read the implementation');
+  await expect(popupNote).toBeInViewport();
   await expect(
-    popup.getByRole('textbox', { name: 'Note', exact: true }),
-  ).toHaveValue('Read the implementation');
+    popup.getByRole('banner').getByRole('button', openManager),
+  ).toBeInViewport();
+  await expect(
+    popup.getByRole('region', { name: 'Search results', exact: true }),
+  ).toHaveCount(0);
+  const explanation = popup.getByRole('textbox', {
+    name: 'Explanation',
+    exact: true,
+  });
+  await expect(explanation).toBeHidden();
+  await testInfo.attach('popup-current-record', {
+    body: await popup.screenshot({
+      path: testInfo.outputPath('popup-current-record.png'),
+    }),
+    contentType: 'image/png',
+  });
+  await popup.getByText('Explanation and tags', { exact: true }).click();
+  await expect(explanation).toHaveValue(
+    'Personal explanation, not the platform description',
+  );
   await popup.close();
 
   const cdp = await context.newCDPSession(manager);
@@ -111,6 +160,35 @@ test('built extension: confirmed page entry, shared editors, persistence, offlin
   await expect(
     manager.getByText('Description supplied by the platform', { exact: true }),
   ).toBeVisible();
+});
+
+test('navigating to a repository subpage without a Star control removes the page entry', async ({
+  context,
+  extensionId,
+}) => {
+  const manager = await context.newPage();
+  await manager.goto(`chrome-extension://${extensionId}/manager.html`);
+  await manager.getByLabel(/语言|Language/).selectOption('en');
+  await context.route(repositoryUrl, (route) =>
+    route.fulfill({
+      contentType: 'text/html',
+      body: githubFixture({ starred: true }),
+    }),
+  );
+  const github = await context.newPage();
+  await github.goto(repositoryUrl);
+  await expect(
+    github.getByRole('button', { name: 'Edit repository note' }),
+  ).toBeVisible();
+  await github.evaluate(() => {
+    history.pushState(null, '', '/smoke/example/blob/main/README.md');
+    document.querySelector('#native-star')?.remove();
+  });
+  await expect(
+    github.getByRole('button', {
+      name: /Edit repository note|Repository unclear/,
+    }),
+  ).toHaveCount(0);
 });
 
 test('ambiguous repository identity leaves native Star intact and creates no project', async ({

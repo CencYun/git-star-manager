@@ -48,7 +48,9 @@ async function saveNote(page: Page, note: string) {
   await expect(
     editor.getByText('Saved locally', { exact: true }),
   ).toBeVisible();
-  await page.getByRole('button', { name: 'Close editor', exact: true }).click();
+  await editor
+    .getByRole('button', { name: 'Close editor', exact: true })
+    .click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
 }
 
@@ -104,7 +106,7 @@ test('Gitee opt-in: newly starred, hidden controls, shared edits and retained un
     contentType: 'image/png',
   });
   await editor.getByLabel('语言').selectOption('en');
-  await gitee
+  await editor
     .getByRole('button', { name: 'Close editor', exact: true })
     .click();
   await expect(gitee.getByRole('dialog')).toHaveCount(0);
@@ -121,9 +123,9 @@ test('Gitee opt-in: newly starred, hidden controls, shared edits and retained un
   await expect(
     editor.getByRole('textbox', { name: 'Note', exact: true }),
   ).toHaveValue('Draft survives native loading');
-  await gitee
-    .getByRole('button', { name: 'Close editor', exact: true })
-    .click();
+  await editor
+    .getByRole('textbox', { name: 'Note', exact: true })
+    .press('Escape');
   await editor
     .getByRole('dialog', { name: 'Confirm this action', exact: true })
     .getByRole('button', { name: 'Cancel', exact: true })
@@ -137,7 +139,7 @@ test('Gitee opt-in: newly starred, hidden controls, shared edits and retained un
   await expect(
     editor.getByText('Saved locally', { exact: true }),
   ).toBeVisible();
-  await gitee
+  await editor
     .getByRole('button', { name: 'Close editor', exact: true })
     .click();
   await manager.reload();
@@ -212,6 +214,7 @@ for (const platform of ['github', 'gitee'] as const) {
         .getByRole('textbox', { name: 'Note', exact: true }),
     ).toHaveValue(`${platform} list note`);
     await page
+      .frameLocator('iframe')
       .getByRole('button', { name: 'Close editor', exact: true })
       .click();
     const unstar = page.getByRole(platform === 'github' ? 'button' : 'link', {
@@ -276,7 +279,7 @@ for (const platform of ['github', 'gitee'] as const) {
         name: 'Recently starred · known times only',
         exact: true,
       }),
-    ).toContainText('No confirmed Star times');
+    ).toHaveCount(0);
     const openedManager = context.waitForEvent('page');
     await popup
       .getByRole('button', { name: 'Open manager', exact: true })
@@ -569,7 +572,6 @@ test('popup orders only explicitly dated confirmed Stars and does not treat repo
   await knownStars.getByRole('button').first().click();
   await expect(popup.getByRole('heading', { level: 2 })).toContainText([
     'smoke/second',
-    'Recently modified personal records',
     'Recently starred · known times only',
   ]);
 });
@@ -619,6 +621,7 @@ test('Gitee list identities preserve distinct URL case through shared editors an
         .getByRole('textbox', { name: 'Note', exact: true }),
     ).toHaveValue(note ?? '');
     await page
+      .frameLocator('iframe')
       .getByRole('button', { name: 'Close editor', exact: true })
       .click();
   }

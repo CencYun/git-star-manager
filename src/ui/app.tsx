@@ -704,14 +704,12 @@ function BackupControls({ snapshot }: { snapshot: AppSnapshot }) {
 function RecentProjects({
   title,
   projects,
-  empty,
   selectedId,
   starred = false,
   onSelect,
 }: {
   title: string;
   projects: StarProject[];
-  empty: string;
   selectedId: string | undefined | null;
   starred?: boolean;
   onSelect: (id: string) => void;
@@ -720,42 +718,38 @@ function RecentProjects({
   return (
     <section className="sm-recent-projects" aria-label={title}>
       <h2>{title}</h2>
-      {projects.length ? (
-        <ul className="sm-project-list">
-          {projects.map((item) => {
-            const timestamp = starred ? item.starredAt : item.record.updatedAt;
-            return (
-              <li key={item.id}>
-                <button
-                  className={`sm-project-choice ${selectedId === item.id ? 'is-selected' : ''}`}
-                  aria-current={selectedId === item.id ? 'true' : undefined}
-                  onClick={() => onSelect(item.id)}
-                >
-                  <span className="sm-project-choice-name">
-                    {item.repository.owner}/{item.repository.name}
-                  </span>
-                  <span className="sm-project-choice-scope">
-                    <span className="sm-badge">
-                      {t[item.repository.platform]}
-                    </span>{' '}
-                    {projectScopeLabel(item.scope, t)}
-                  </span>
-                  {timestamp && !Number.isNaN(Date.parse(timestamp)) && (
-                    <time className="sm-help" dateTime={timestamp}>
-                      {new Intl.DateTimeFormat(preferences.locale, {
-                        dateStyle: 'medium',
-                        timeStyle: 'short',
-                      }).format(new Date(timestamp))}
-                    </time>
-                  )}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
-      ) : (
-        <p className="sm-help">{empty}</p>
-      )}
+      <ul className="sm-project-list">
+        {projects.map((item) => {
+          const timestamp = starred ? item.starredAt : item.record.updatedAt;
+          return (
+            <li key={item.id}>
+              <button
+                className={`sm-project-choice ${selectedId === item.id ? 'is-selected' : ''}`}
+                aria-current={selectedId === item.id ? 'true' : undefined}
+                onClick={() => onSelect(item.id)}
+              >
+                <span className="sm-project-choice-name">
+                  {item.repository.owner}/{item.repository.name}
+                </span>
+                <span className="sm-project-choice-scope">
+                  <span className="sm-badge">
+                    {t[item.repository.platform]}
+                  </span>{' '}
+                  {projectScopeLabel(item.scope, t)}
+                </span>
+                {timestamp && !Number.isNaN(Date.parse(timestamp)) && (
+                  <time className="sm-help" dateTime={timestamp}>
+                    {new Intl.DateTimeFormat(preferences.locale, {
+                      dateStyle: 'medium',
+                      timeStyle: 'short',
+                    }).format(new Date(timestamp))}
+                  </time>
+                )}
+              </button>
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }
@@ -1031,6 +1025,8 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
   const [opening, setOpening] = useState(false);
   const [recentSelection, setRecentSelection] = useState<string | null>(null);
   const editor = useRef<EditorHandle>(null);
+  const activeRecord = useRef<HTMLDivElement>(null);
+  const isPopup = mode === 'popup';
   const now = useSyncClock(snapshot?.syncs);
   const query = new URLSearchParams(window.location.search);
   const requestedId = query.get('project');
@@ -1067,6 +1063,7 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
     if (id === recentSelection) return;
     if (editor.current && !(await editor.current.canLeave())) return;
     setRecentSelection(id);
+    activeRecord.current?.focus();
   }
 
   const loadCurrent = useCallback(async () => {
@@ -1168,32 +1165,31 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
   };
   return (
     <div className={`sm-app sm-compact sm-${mode}`}>
-      <Header compact onClose={mode === 'editor' ? closeEditor : undefined} />
-      <main id="main-content" className="sm-compact-main">
-        <div className="sm-compact-heading">
-          <h1>{mode === 'popup' ? t.popupTitle : t.editorTitle}</h1>
-          <span className="sm-local-dot">{t.localOnly}</span>
-        </div>
-        {mode === 'popup' && snapshot && (
-          <p
-            className="sm-help sm-popup-status"
-            role="status"
-            aria-label={t.syncStatus}
-          >
-            {syncStatusText[snapshot.syncStatus]}
-          </p>
-        )}
-        {mode === 'popup' && <GistSyncSummary />}
-        {mode === 'popup' && (
+      <Header
+        compact
+        onClose={parentOrigin ? closeEditor : undefined}
+        action={
           <Button
-            className="sm-current-repository"
-            aria-pressed={recentSelection === null}
-            disabled={contextLoading}
-            aria-busy={contextLoading}
-            onClick={() => void selectRecent(null)}
+            variant={isPopup ? 'primary' : 'secondary'}
+            disabled={opening}
+            onClick={() => void openManager()}
           >
-            {t.currentRepository}
+            {t.openManager}
+            <ArrowUpRight aria-hidden="true" size={16} />
           </Button>
+        }
+      />
+      <main id="main-content" className="sm-compact-main">
+        {isPopup ? (
+          <>
+            <h1 className="sr-only">{t.popupTitle}</h1>
+            <GistSyncSummary />
+          </>
+        ) : (
+          <div className="sm-compact-heading">
+            <h1>{t.editorTitle}</h1>
+            <span className="sm-local-dot">{t.localOnly}</span>
+          </div>
         )}
         {(error || contextError) && (
           <Notice danger>
@@ -1201,7 +1197,7 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
             <Button
               disabled={refreshing || contextLoading}
               onClick={() => {
-                if (mode === 'popup') void loadCurrent();
+                if (isPopup) void loadCurrent();
                 else void refresh();
               }}
             >
@@ -1209,7 +1205,7 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
             </Button>
           </Notice>
         )}
-        {mode === 'popup' && snapshot && (
+        {isPopup && snapshot && (
           <>
             <LocalSearchControls
               state={popupSearch}
@@ -1217,69 +1213,78 @@ export function CompactSurface({ mode }: { mode: 'popup' | 'editor' }) {
               mode="popup"
               onOpenFullResults={openFullSearch}
             />
-            <LocalSearchResults
-              state={popupSearch}
-              selectedId={projectId ?? null}
-              onSelect={selectRecent}
-            />
+            {popupSearch.query.text && (
+              <LocalSearchResults
+                state={popupSearch}
+                selectedId={projectId ?? null}
+                onSelect={selectRecent}
+              />
+            )}
           </>
         )}
-        {waiting ? (
-          !(error || contextError) && <Loading />
-        ) : project ? (
-          <ProjectEditor
-            key={project.id}
-            ref={editor}
-            project={project}
-            compact
-            parentOrigin={parentOrigin}
-          />
-        ) : (
-          <div className="sm-compact-fallback">
-            <FolderOpen aria-hidden="true" size={30} />
-            <p>
+        <div ref={activeRecord} tabIndex={isPopup ? -1 : undefined}>
+          {isPopup &&
+            context?.projectId &&
+            recentSelection &&
+            recentSelection !== context.projectId && (
+              <Button
+                className="sm-current-repository"
+                disabled={contextLoading}
+                onClick={() => void selectRecent(null)}
+              >
+                {t.currentRepository}
+              </Button>
+            )}
+          {waiting ? (
+            !(error || contextError) && <Loading />
+          ) : project ? (
+            <ProjectEditor
+              key={project.id}
+              ref={editor}
+              project={project}
+              mode={mode}
+              parentOrigin={parentOrigin}
+            />
+          ) : (
+            <p className="sm-help sm-compact-fallback">
               {mode === 'editor' || reason === 'ready'
                 ? t.missingProject
-                : reason === 'unsupported'
-                  ? t.unsupported
-                  : reason === 'not-starred'
-                    ? t.notStarred
-                    : t.unrecognized}
+                : reason === 'not-starred'
+                  ? t.notStarred
+                  : t.popupNoCurrent}
             </p>
-          </div>
-        )}
-        {mode === 'popup' && project && (
-          <p className="sm-help sm-popup-hint">{t.popupHint}</p>
-        )}
-        <Button
-          className="sm-open-manager"
-          disabled={opening}
-          onClick={() => void openManager()}
-        >
-          {t.openManager}
-          <ArrowUpRight aria-hidden="true" size={16} />
-        </Button>
-        {mode === 'popup' && snapshot && (
+          )}
+        </div>
+        {isPopup && snapshot && (
           <>
-            <RecentProjects
-              title={t.recentlyModified}
-              projects={recentModified}
-              empty={t.noRecentRecords}
-              selectedId={projectId}
-              onSelect={(id) => void selectRecent(id)}
-            />
-            <RecentProjects
-              title={t.recentlyStarred}
-              projects={recentStarred}
-              empty={t.noKnownStars}
-              selectedId={projectId}
-              starred
-              onSelect={(id) => void selectRecent(id)}
-            />
+            {recentModified.length > 0 && (
+              <RecentProjects
+                title={t.recentlyModified}
+                projects={recentModified}
+                selectedId={projectId}
+                onSelect={(id) => void selectRecent(id)}
+              />
+            )}
+            {recentStarred.length > 0 && (
+              <RecentProjects
+                title={t.recentlyStarred}
+                projects={recentStarred}
+                selectedId={projectId}
+                starred
+                onSelect={(id) => void selectRecent(id)}
+              />
+            )}
+            <p
+              className="sm-help sm-popup-status"
+              role="status"
+              aria-label={t.syncStatus}
+            >
+              {syncStatusText[snapshot.syncStatus]}
+            </p>
           </>
         )}
       </main>
-      <PrivacyFooter />
+      {!isPopup && <PrivacyFooter />}
     </div>
   );
 }

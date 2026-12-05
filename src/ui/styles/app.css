@@ -907,6 +907,17 @@
     max-width: 7rem;
     padding: 0.25rem;
   }
+  .sm-popup .sm-header-compact {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.6rem;
+  }
+  .sm-popup .sm-header-actions {
+    display: contents;
+  }
+  .sm-popup .sm-preferences {
+    grid-column: 1 / -1;
+  }
   .sm-compact-main {
     padding: 1rem;
   }
@@ -970,21 +981,29 @@
     font-size: 0.75rem;
   }
   .sm-compact-fallback {
-    @apply flex flex-col items-center gap-4;
-    padding: 2rem 0.5rem;
-    text-align: center;
-    color: var(--sm-text-muted);
+    padding-block: 0.35rem;
   }
-  .sm-open-manager {
-    width: 100%;
+  .sm-popup-status {
     margin-top: 1rem;
   }
-  .sm-popup-hint {
-    margin-top: 0.75rem;
-  }
-  .sm-popup-status,
   .sm-current-repository {
+    margin-bottom: 0.75rem;
+  }
+  .sm-popup .sm-local-search {
+    border: 0;
+    padding: 0;
     margin-bottom: 1rem;
+  }
+  .sm-popup .sm-project-identity {
+    margin-bottom: 0.75rem;
+  }
+  .sm-popup-extra-fields summary {
+    cursor: pointer;
+    font-size: var(--sm-text-sm);
+    color: var(--sm-text-muted);
+  }
+  .sm-popup-extra-fields .sm-field {
+    margin-top: 0.75rem;
   }
   .sm-recent-projects {
     border-top: 1px solid var(--sm-border);

@@ -47,6 +47,7 @@ describe('GitHub page recognition', () => {
       inspectGithubPage(document, 'https://github.com/octo/widgets'),
     ).toEqual({
       kind: 'starred',
+      target: document.querySelector('form'),
       url: 'https://github.com/octo/widgets',
       owner: 'octo',
       name: 'widgets',
@@ -62,11 +63,30 @@ describe('GitHub page recognition', () => {
       inspectGithubPage(document, 'https://github.com/octo/widgets'),
     ).toMatchObject({
       kind: 'starred',
+      target: document.querySelector(
+        '[data-testid="repo-header-actions"] > li',
+      ),
       url: 'https://github.com/octo/widgets',
       stableId: '321',
       viewerLogin: 'octo-user',
     });
   });
+
+  it.each(['tree/main', 'blob/main/README.md', 'issues', 'pull/1'])(
+    'keeps repository metadata silent on the %s subpage',
+    (path) => {
+      showRepositoryHeader();
+      expect(
+        inspectPlatformPage(
+          document,
+          `https://github.com/octo/widgets/${path}`,
+        ),
+      ).toEqual({
+        kind: 'unsupported',
+        entries: [],
+      });
+    },
+  );
 
   it('waits for an enabled platform state rather than treating a React Star click as success', () => {
     const button = showRepositoryHeader();

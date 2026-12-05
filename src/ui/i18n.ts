@@ -97,13 +97,9 @@ export const en = {
   cancel: 'Cancel',
   continue: 'Continue',
   popupTitle: 'Repository shortcuts',
-  popupHint: 'Save before closing the popup, or continue in the manager.',
-  unsupported:
-    'This tab is not a supported GitHub or Gitee repository page. Open a starred repository on either platform to add a note.',
-  notStarred:
-    'This repository has not been confirmed as starred. Star it on its platform, then reopen this popup.',
-  unrecognized:
-    'The repository or Star state could not be safely recognized. The platform is unchanged. You can add an unverified URL in the manager.',
+  popupNoCurrent: 'Open a starred repository to add a quick note.',
+  notStarred: 'Star this repository to add a note.',
+  extraRecordFields: 'Explanation and tags',
   missingProject:
     'This project is not in your local library. Open the manager to choose a known project; no record was created.',
   noSelection: 'Select a project to view your personal record.',
@@ -165,9 +161,6 @@ export const en = {
   currentRepository: 'Current repository',
   recentlyModified: 'Recently modified personal records',
   recentlyStarred: 'Recently starred · known times only',
-  noRecentRecords: 'No personal records have been saved yet.',
-  noKnownStars:
-    'No confirmed Star times are available. Unknown times are not estimated.',
   syncStatus: 'Sync status',
   syncNotConnected:
     'No accounts connected · records are local only. Platform sync is not available.',
@@ -841,12 +834,9 @@ const zh: Record<keyof typeof en, string> = {
   cancel: '取消',
   continue: '继续',
   popupTitle: '仓库快捷入口',
-  popupHint: '请先保存再关闭弹窗，或前往管理页继续。',
-  unsupported:
-    '当前标签页不是支持的 GitHub 或 Gitee 仓库页。请打开任一平台已 Star 的仓库，再添加备注。',
-  notStarred: '尚未确认此仓库已 Star。请先在所属平台 Star，再重新打开弹窗。',
-  unrecognized:
-    '无法安全识别仓库或 Star 状态，未修改平台页面。你可以在管理页手动添加未经验证的 URL。',
+  popupNoCurrent: '打开已 Star 的仓库即可添加备注。',
+  notStarred: '先 Star 此仓库，即可添加备注。',
+  extraRecordFields: '说明和标签',
   missingProject:
     '本地项目库中没有此项目。请打开管理页选择已知项目；此操作未创建任何记录。',
   noSelection: '选择一个项目，查看个人管理记录。',
@@ -906,8 +896,6 @@ const zh: Record<keyof typeof en, string> = {
   currentRepository: '当前仓库',
   recentlyModified: '最近修改的个人记录',
   recentlyStarred: '最近 Star · 仅含已知时间',
-  noRecentRecords: '尚未保存个人记录。',
-  noKnownStars: '暂无已确认的 Star 时间，不会推测未知时间。',
   syncStatus: '同步状态',
   syncNotConnected: '尚未连接账号 · 记录仅保存在本地，平台同步尚不可用。',
   accountsTitle: '平台账号',

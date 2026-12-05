@@ -3,6 +3,7 @@ import type { PageObservation, Platform } from '../application/types';
 export type GithubPageState =
   | {
       kind: 'starred' | 'not-starred';
+      target: HTMLElement;
       url: string;
       owner: string;
       name: string;
@@ -98,13 +99,15 @@ function visible(element: HTMLElement): boolean {
   return true;
 }
 
-function starState(
+type StarControl = { target: HTMLElement; starred: boolean };
+
+function githubStarControl(
   document: Document | HTMLElement,
   parts: [string, string],
   list = false,
-): 'starred' | 'not-starred' | 'unknown' {
-  let starred = false;
-  let notStarred = false;
+): StarControl | null {
+  let starred: HTMLElement | undefined;
+  let notStarred: HTMLElement | undefined;
   const repositoryLabel = `${parts[0]}/${parts[1]}`.toLowerCase();
   for (const button of document.querySelectorAll<HTMLButtonElement>(
     list
@@ -113,8 +116,11 @@ function starState(
   )) {
     if (!enabled(button)) continue;
     const label = button.getAttribute('aria-label')?.trim().toLowerCase();
-    starred ||= label === `unstar ${repositoryLabel}`;
-    notStarred ||= label === `star ${repositoryLabel}`;
+    const target =
+      button.closest<HTMLElement>('[data-testid="repo-header-actions"] > *') ??
+      button;
+    if (label === `unstar ${repositoryLabel}`) starred ??= target;
+    if (label === `star ${repositoryLabel}`) notStarred ??= target;
   }
   for (const form of document.querySelectorAll<HTMLFormElement>(
     'form[action]',
@@ -149,11 +155,16 @@ function starState(
       /\bunstar(?:red)?\b/.test(label) && actionSuffix === 'unstar';
     const isStar =
       /(?:^|\s)star(?:\s|$)/.test(label) && actionSuffix === 'star';
-    starred ||= isUnstar;
-    notStarred ||= isStar;
+    const target =
+      form.closest<HTMLElement>('.pagehead-actions > li') ??
+      form.closest<HTMLElement>('.js-starring-container') ??
+      form;
+    if (isUnstar) starred ??= target;
+    if (isStar) notStarred ??= target;
   }
-  if (starred === notStarred) return 'unknown';
-  return starred ? 'starred' : 'not-starred';
+  if (starred && !notStarred) return { target: starred, starred: true };
+  if (notStarred && !starred) return { target: notStarred, starred: false };
+  return null;
 }
 
 /** Reads bounded repository metadata and the platform's visible native Star action, never clicks. */
@@ -176,7 +187,7 @@ export function inspectGithubPage(
   )
     return { kind: 'unsupported' };
   const parts = pathParts(url);
-  if (!parts) return { kind: 'unrecognized' };
+  if (!parts) return { kind: 'unsupported' };
   const repositoryNwo = document
     .querySelector<HTMLMetaElement>(
       'meta[name="octolytics-dimension-repository_nwo"]',
@@ -201,15 +212,16 @@ export function inspectGithubPage(
       ?.content.trim(),
   ).find(Boolean);
   const stableId = idMeta && /^[1-9]\d{0,29}$/.test(idMeta) ? idMeta : null;
-  const status = starState(document, parts);
-  if (status === 'unknown') return { kind: 'unrecognized' };
+  const control = githubStarControl(document, parts);
+  if (!control) return { kind: 'unrecognized' };
 
   const loginContent =
     document
       .querySelector<HTMLMetaElement>('meta[name="user-login"]')
       ?.content.trim() ?? '';
   return {
-    kind: status,
+    kind: control.starred ? 'starred' : 'not-starred',
+    target: control.target,
     url: `https://github.com/${parts[0]}/${parts[1]}`,
     owner: parts[0],
     name: parts[1],
@@ -276,8 +288,8 @@ function enabled(element: HTMLElement): boolean {
 }
 
 export interface PageEntry {
-  /** Null means the repository's floating entry, otherwise a native list row. */
-  target: HTMLElement | null;
+  /** Native Star control group on a repository page, or the native Star list row. */
+  target: HTMLElement;
   observation: PageObservation;
 }
 
@@ -318,12 +330,12 @@ function viewerLogin(document: Document, platform: Platform): string | null {
   return login && LOGIN.test(login) ? login : null;
 }
 
-function giteeStarState(
+function giteeStarControl(
   root: ParentNode,
   url: URL,
   list: boolean,
-): 'starred' | 'not-starred' | 'unknown' {
-  const states = new Set<boolean>();
+): StarControl | null {
+  const states = new Map<boolean, StarControl>();
   for (const container of root.querySelectorAll<HTMLElement>(
     list ? '.star-button' : '.star-container',
   )) {
@@ -365,13 +377,11 @@ function giteeStarState(
       }
     }
     // Native Gitee code changes these classes only after successful Star responses.
-    states.add(container.classList.contains(list ? 'star' : 'stared'));
+    const starred = container.classList.contains(list ? 'star' : 'stared');
+    if (!states.has(starred))
+      states.set(starred, { target: container, starred });
   }
-  return states.size !== 1
-    ? 'unknown'
-    : states.has(true)
-      ? 'starred'
-      : 'not-starred';
+  return states.size === 1 ? (states.values().next().value ?? null) : null;
 }
 
 function giteeRepository(document: Document, url: URL): PageEntry | null {
@@ -386,16 +396,16 @@ function giteeRepository(document: Document, url: URL): PageEntry | null {
     );
     if (!identity || identity.href !== url.href) return null;
   }
-  const status = giteeStarState(document, url, false);
-  if (status === 'unknown') return null;
+  const control = giteeStarControl(document, url, false);
+  if (!control) return null;
   return {
-    target: null,
+    target: control.target,
     observation: {
       url: url.href,
       stableId: null,
       platformDescription: readDescription(document),
       viewerLogin: null,
-      starred: status === 'starred',
+      starred: control.starred,
       starredAt: null,
     },
   };
@@ -443,11 +453,11 @@ export function inspectPlatformPage(
       const url = [...urls.values()][0];
       if (!url) continue;
       const parts = url.pathname.slice(1).split('/') as [string, string];
-      const status =
+      const control =
         platform === 'github'
-          ? starState(row, parts, true)
-          : giteeStarState(row, url, true);
-      if (status === 'unknown') continue;
+          ? githubStarControl(row, parts, true)
+          : giteeStarControl(row, url, true);
+      if (!control) continue;
       entries.push({
         target: row,
         observation: {
@@ -459,7 +469,7 @@ export function inspectPlatformPage(
               ?.textContent?.trim()
               .slice(0, 4000) || null,
           viewerLogin: viewerLogin(document, platform),
-          starred: status === 'starred',
+          starred: control.starred,
           // Repository Updated time is not the viewer's Star time.
           starredAt: null,
         },
@@ -487,7 +497,7 @@ export function inspectPlatformPage(
       ),
     };
   }
-  if (!url) return { kind: 'unrecognized', entries: [] };
+  if (!url) return { kind: 'unsupported', entries: [] };
   if (platform === 'gitee') return { kind: 'unrecognized', entries: [] };
   const page = inspectGithubPage(document, href);
   if (page.kind !== 'starred' && page.kind !== 'not-starred')
@@ -496,7 +506,7 @@ export function inspectPlatformPage(
     kind: 'repository',
     entries: [
       {
-        target: null,
+        target: page.target,
         observation: {
           url: page.url,
           stableId: page.stableId,

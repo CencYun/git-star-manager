@@ -38,9 +38,11 @@ function install() {
   globals[INSTALLATION] = true;
 
   type EntryUi = {
+    mount: HTMLElement;
     host: HTMLElement;
     button: HTMLButtonElement;
     id: string | null;
+    key: string;
   };
   type Observed = { signature: string; projectId: string | null };
   let preferences: Preferences | null = null;
@@ -95,7 +97,6 @@ function install() {
     }
     dialog?.setAttribute('aria-label', t.editorTitle);
     if (iframe) iframe.title = t.editorTitle;
-    shadow?.querySelector('.close')?.setAttribute('aria-label', t.closeEditor);
   }
 
   function closeDialog() {
@@ -108,7 +109,7 @@ function install() {
 
   function removeUi() {
     closeDialog();
-    for (const entry of entries.values()) entry.host.remove();
+    for (const entry of entries.values()) entry.mount.remove();
     entries.clear();
     host?.remove();
     host = null;
@@ -135,7 +136,7 @@ function install() {
     owned.add(host);
     shadow = host.attachShadow({ mode: 'open' });
     const style = document.createElement('style');
-    style.textContent = `${ENTRY_STYLE}\n.floating{position:fixed;z-index:2147483646;right:20px;bottom:20px}.veil{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:var(--sm-overlay)}.dialog{position:relative;width:min(720px,94vw);height:min(780px,92vh);border-radius:var(--sm-radius-lg);background:var(--sm-surface);box-shadow:var(--sm-shadow);overflow:hidden}.dialog iframe{width:100%;height:100%;border:0}.close{position:absolute;z-index:1;right:8px;top:8px;width:32px;height:32px;padding:0;border-radius:50%;font-size:20px}`;
+    style.textContent = `${ENTRY_STYLE}\n.floating{position:fixed;z-index:2147483646;right:20px;bottom:20px}.veil{position:fixed;inset:0;z-index:2147483647;display:grid;place-items:center;background:var(--sm-overlay)}.dialog{position:relative;width:min(720px,94vw);height:min(780px,92vh);border-radius:var(--sm-radius-lg);background:var(--sm-surface);box-shadow:var(--sm-shadow);overflow:hidden}.dialog iframe{width:100%;height:100%;border:0}`;
     shadow.append(style);
     host.dataset.theme = theme();
     document.documentElement.append(host);
@@ -185,36 +186,45 @@ function install() {
     dialog.setAttribute('aria-label', t.editorTitle);
     const frame = document.createElement('div');
     frame.className = 'dialog';
-    const close = document.createElement('button');
-    close.className = 'close';
-    close.type = 'button';
-    close.setAttribute('aria-label', t.closeEditor);
-    close.textContent = '×';
-    close.addEventListener('click', requestClose);
     iframe = document.createElement('iframe');
     iframe.title = t.editorTitle;
     iframe.src = url;
-    frame.append(close, iframe);
+    frame.append(iframe);
     dialog.append(frame);
     root.append(dialog);
-    close.focus();
+    iframe.focus();
   }
 
   function renderEntry(
     target: HTMLElement | null,
     id: string | null,
     key = '',
+    afterTarget = false,
   ) {
     const current = entries.get(target);
-    if (current?.id === id && current.host.isConnected) return;
-    current?.host.remove();
+    if (
+      current?.id === id &&
+      current.key === key &&
+      current.mount.isConnected &&
+      (!afterTarget || target?.nextElementSibling === current.mount)
+    )
+      return;
+    current?.mount.remove();
+    const listItem = afterTarget && target?.tagName === 'LI';
     const entryHost = document.createElement('span');
-    entryHost.dataset.starManagerEntry = '';
+    const mount = listItem ? document.createElement('li') : entryHost;
+    if (listItem) mount.append(entryHost);
+    mount.dataset.starManagerEntry = '';
     entryHost.dataset.theme = theme();
-    owned.add(entryHost);
+    owned.add(mount);
     const root = entryHost.attachShadow({ mode: 'open' });
     const style = document.createElement('style');
-    style.textContent = `${ENTRY_STYLE}\n:host{display:inline-block;margin:6px}button{white-space:nowrap}`;
+    const placement = afterTarget
+      ? `vertical-align:middle;${listItem ? '' : 'margin-inline-start:6px'}`
+      : 'margin:6px';
+    style.textContent = `${ENTRY_STYLE}
+      :host{display:inline-flex;align-items:center;${placement}}
+      button{white-space:nowrap;${afterTarget ? 'padding:4px 9px;line-height:18px' : ''}}`;
     const button = document.createElement('button');
     button.type = 'button';
     button.textContent = id ? t.note : t.pageFallback;
@@ -225,12 +235,13 @@ function install() {
       else void request({ type: 'open-manager' }).catch(() => deactivate());
     });
     root.append(style, button);
-    if (target) target.append(entryHost);
+    if (target && afterTarget) target.after(mount);
+    else if (target) target.append(mount);
     else {
-      entryHost.className = 'floating';
-      ensureHost().append(entryHost);
+      mount.className = 'floating';
+      ensureHost().append(mount);
     }
-    entries.set(target, { host: entryHost, button, id });
+    entries.set(target, { mount, host: entryHost, button, id, key });
   }
 
   function schedule() {
@@ -263,7 +274,6 @@ function install() {
           observed.set(key, cached);
           for (const entry of pageEntries) {
             if (
-              entry.target &&
               identity(entry.observation) === key &&
               JSON.stringify(entry.observation) === signature
             )
@@ -296,9 +306,7 @@ function install() {
     const current = new Map<string, Observed>();
     for (const entry of pageEntries) {
       const key = identity(entry.observation);
-      const cached =
-        observed.get(key) ??
-        (entry.target ? liveRows.get(entry.target) : undefined);
+      const cached = observed.get(key) ?? liveRows.get(entry.target);
       if (cached && cached.signature === JSON.stringify(entry.observation))
         current.set(key, cached);
     }
@@ -320,7 +328,12 @@ function install() {
       )
         continue;
       visibleTargets.add(entry.target);
-      renderEntry(entry.target, cached.projectId, key);
+      renderEntry(
+        entry.target,
+        cached.projectId,
+        key,
+        page.kind === 'repository',
+      );
     }
     if (
       page.kind === 'unrecognized' &&
@@ -333,7 +346,7 @@ function install() {
     }
     for (const [target, entry] of entries) {
       if (!visibleTargets.has(target) || (target && !target.isConnected)) {
-        entry.host.remove();
+        entry.mount.remove();
         entries.delete(target);
       }
     }

@@ -117,10 +117,12 @@ export function PreferencesControls() {
 export function Header({
   compact = false,
   showPreferences = true,
+  action,
   onClose,
 }: {
   compact?: boolean;
   showPreferences?: boolean;
+  action?: ReactNode;
   onClose?: () => void;
 }) {
   const { t } = useUI();
@@ -136,6 +138,7 @@ export function Header({
         </div>
       </div>
       <div className="sm-header-actions">
+        {action}
         {showPreferences && <PreferencesControls />}
         {onClose && (
           <Button
