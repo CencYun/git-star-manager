@@ -169,9 +169,19 @@ function gistApi(gists: Map<string, FixtureGist>) {
 async function addRecord(page: Page, url: string, note: string) {
   await page.getByLabel('GitHub or Gitee repository URL').fill(url);
   await page.getByRole('button', { name: 'Add URL', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Note', exact: true }).fill(note);
-  await page.getByRole('button', { name: 'Save record', exact: true }).click();
-  await expect(page.getByText('Saved locally', { exact: true })).toBeVisible();
+  const repository = new URL(url).pathname.slice(1);
+  const editor = page.getByRole('article', {
+    name: `${repository} — Open repository (new tab)`,
+    exact: true,
+  });
+  await expect(editor).toBeVisible();
+  await editor.getByRole('textbox', { name: 'Note', exact: true }).fill(note);
+  await editor
+    .getByRole('button', { name: 'Save record', exact: true })
+    .click();
+  await expect(
+    editor.getByText('Saved locally', { exact: true }),
+  ).toBeVisible();
 }
 
 async function openManager(page: Page, extensionId: string) {
@@ -184,6 +194,8 @@ test('encrypted Gist backup restores manually between independent browser profil
   extensionId,
   playwright,
 }) => {
+  // This round trip starts a second browser profile and exercises multiple encrypted restores.
+  test.setTimeout(30_000);
   const gists = new Map<string, FixtureGist>();
   await allowGistOrigins(context, extensionId);
   await context.route('https://api.github.com/**', gistApi(gists));
